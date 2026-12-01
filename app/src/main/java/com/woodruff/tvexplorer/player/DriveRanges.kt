@@ -279,7 +279,9 @@ internal class BoundedDriveSource(
             if (kept.size > placesKept) kept.removeAt(0) else null
         }
         upstream = next
-        out?.let(::letGo)
+        // The place it makes way for is let go of off the loading thread, as one nothing came back to is:
+        // closing a part-read answer reads on for up to 100 ms first (OkHttp), and the next load waited.
+        out?.let { o -> LetGo.after(0) { letGo(o) } }
         LetGo.after(keptForMs) { expire(place) }
         return true
     }
@@ -436,10 +438,13 @@ private const val SKIP_READ = 64L * 1024
 internal const val KEPT_FOR_MS = 15_000L
 
 /**
- * How many places the player keeps open ([BoundedDriveSource.kept]): the picture's and a few sound
- * tracks' (Media3 reads every track in the file, chosen or not).
+ * How many places the player keeps open ([BoundedDriveSource.kept]): the picture's and the sound and
+ * subtitle tracks' (Media3 reads every track in the file, chosen or not, going round them in turn). With
+ * four, a film whose tracks lie apart in five or more places let go of each just before it came back to
+ * it, and asked Google again at every jump, as before places were kept. Each kept place's bytes wait in
+ * the TV's network buffers, not the app's memory (filmClient keeps a connection for each).
  */
-internal const val PLACES_KEPT = 4
+internal const val PLACES_KEPT = 8
 
 /** Lets go of kept places that nothing came back to ([BoundedDriveSource.kept]), off the player's threads. */
 internal object LetGo {

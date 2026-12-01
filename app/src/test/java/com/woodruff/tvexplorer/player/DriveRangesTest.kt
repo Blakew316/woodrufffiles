@@ -293,11 +293,48 @@ class DriveRangesTest {
         read(source, 100_000, 1_000)
         read(source, 300_000, 1_000)
         read(source, 500_000, 1_000)
-        assertTrue("the oldest closed", !drive.made.first().isOpen)
+        assertTrue("the oldest closed", closedSoon(drive.made.first()))
         drive.specs.clear()
         read(source, 101_000, 1_000) // let go of: asked for afresh
         read(source, 501_000, 1_000) // still kept: carried on
         assertEquals(listOf(101_000L), drive.specs.map { it.position })
+    }
+
+    @Test fun thePlaceMadeWayForIsLetGoOfOffTheLoadingThread() {
+        // Closing a part-read answer reads on for up to 100 ms first (OkHttp): the next load waited for it.
+        val drive = Connections()
+        val source = drive.source(places = 2)
+        read(source, 100_000, 1_000)
+        read(source, 300_000, 1_000)
+        read(source, 500_000, 1_000)
+        val oldest = drive.made.first()
+        assertTrue(closedSoon(oldest))
+        assertTrue("closed on ${oldest.closedOn?.name}", oldest.closedOn != null && oldest.closedOn !== Thread.currentThread())
+    }
+
+    @Test fun aFilmWhoseTracksLieInSixPlacesKeepsEachOpenAsThePlayerGoesRoundThem() {
+        // Media3 reads every track of a film whose tracks lie apart, going round them in turn: the
+        // picture, then each sound and subtitle track. With four places kept, each was let go of just
+        // before the player came back to it, and every jump asked Google again.
+        val drive = Connections()
+        val source = drive.source(places = PLACES_KEPT)
+        val places = longArrayOf(100_000, 250_000, 400_000, 550_000, 700_000, 850_000)
+        repeat(10) { round ->
+            for (i in places.indices) {
+                val at = places[i]
+                assertArrayEquals("track $i, round $round", film.copyOfRange(at.toInt(), (at + KB).toInt()), read(source, at, KB.toInt()))
+                places[i] = at + KB
+            }
+        }
+        // A place each, asked for as its pieces run out (8 KB, then 16): not 60 requests.
+        assertTrue("${drive.specs.size} requests", drive.specs.size <= 2 * places.size)
+    }
+
+    /** Whether [place] is closed within a second (a place made way for is closed on a thread of its own). */
+    private fun closedSoon(place: FakeDrive): Boolean {
+        val until = System.currentTimeMillis() + 1_000
+        while (place.isOpen && System.currentTimeMillis() < until) Thread.sleep(5)
+        return !place.isOpen
     }
 
     @Test fun aReadBehindOrFarPastAPlaceKeptAsksAfresh() {
@@ -441,7 +478,9 @@ class DriveRangesTest {
         /** The answer ends here, cleanly, short of its end. */
         var endNow = false
         val isOpen get() = spec != null
-        private var spec: DataSpec? = null
+        /** The thread that last closed an open answer. */
+        @Volatile var closedOn: Thread? = null
+        @Volatile private var spec: DataSpec? = null
         private var position = 0L
         private var end = 0L
         private var headers: Map<String, List<String>> = emptyMap()
@@ -487,7 +526,7 @@ class DriveRangesTest {
 
         override fun getUri(): Uri? = spec?.uri
         override fun getResponseHeaders(): Map<String, List<String>> = if (spec == null) emptyMap() else headers
-        override fun close() { spec = null }
+        override fun close() { if (spec != null) closedOn = Thread.currentThread(); spec = null }
         override fun addTransferListener(transferListener: TransferListener) = Unit
     }
 
