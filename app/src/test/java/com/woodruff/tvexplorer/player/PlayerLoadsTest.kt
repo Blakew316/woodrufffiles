@@ -70,12 +70,29 @@ class PlayerLoadsTest {
         val queue = Queue("drive:e1", "drive:e2")
         // The last 50 s of e1 (loaded to its end), and Up next counting down.
         assertFalse(control.shouldContinueLoading(asked(queue, 1, bufferedMs = 30_000, playing = true)))
-        assertFalse(control.shouldContinueLoading(asked(queue, 1, bufferedMs = 0, playing = false)))
+        assertFalse(control.shouldContinueLoading(asked(queue, 1, bufferedMs = 600, playing = false)))
         assertTrue(loads.holds("drive:e2"))
         // Chosen (Up next, Next Episode, the remote's Next): it's the one playing, and loads.
         loads.playing = "drive:e2"
         assertTrue(control.shouldContinueLoading(asked(queue, 1, bufferedMs = 0, playing = true)))
         assertFalse(loads.holds("drive:e2"))
+    }
+
+    @Test fun theSecondsKeptBehindTheEndOfAnEpisodeStayForARewindDuringUpNext() {
+        // Told no with under half a second loaded in all (the episode's last moments, the next one held
+        // at nothing), Media3 takes its buffer as full and throws away the 12 s kept behind the playhead:
+        // ⏪ during Up next asked Drive for them again. The load control's own answer goes through then
+        // (the held episode's requests still wait in HeldDriveSource: nothing is asked of Google).
+        val loads = PlayerLoads().apply { playing = "drive:e1" }
+        val inner = playerLoadControl(512)
+        val control = prepared(GatedLoadControl(inner, loads))
+        val queue = Queue("drive:e1", "drive:e2")
+        for (ms in listOf(0L, 300L, 499L)) {
+            val asked = asked(queue, 1, bufferedMs = ms, playing = false)
+            assertEquals("$ms ms left", inner.shouldContinueLoading(asked), control.shouldContinueLoading(asked))
+            assertTrue("$ms ms left", control.shouldContinueLoading(asked))
+        }
+        assertTrue(loads.holds("drive:e2"))
     }
 
     @Test fun songsLoadTheNextOneAheadSoThereIsNoGap() {

@@ -69,7 +69,14 @@ internal class GatedLoadControl(private val inner: LoadControl, private val load
 
     override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
         val wanted = inner.shouldContinueLoading(parameters)
-        return wanted && loads.allows(itemOf(parameters), parameters.playWhenReady, parameters.bufferedDurationUs)
+        val item = itemOf(parameters)
+        // The episode after this one, held, in this one's last moments (under [MEDIA3_DISCARD_US] left
+        // to play): Media3 takes a no then as the buffer being full and throws away the seconds kept
+        // behind the playhead to make room, so ⏪ during Up next asked Drive for them again. Its answer
+        // is let through: nothing more of the held episode is asked of Google (HeldDriveSource holds
+        // its requests), only what the TV kept of its start may be read.
+        if (loads.holds(item) && parameters.bufferedDurationUs < MEDIA3_DISCARD_US) return wanted
+        return wanted && loads.allows(item, parameters.playWhenReady, parameters.bufferedDurationUs)
     }
 
     /** The media id of the item [p] is about (the one loading); null when it can't be told, which holds nothing back. */
@@ -152,6 +159,12 @@ private fun sleepFor(ms: Long): Boolean = try {
     Thread.currentThread().interrupt()
     false
 }
+
+/**
+ * Media3 1.5's own threshold (ExoPlayerImplInternal.shouldContinueLoading): told not to load with less
+ * than this loaded in all, it discards the back buffer and asks again ([GatedLoadControl]).
+ */
+internal const val MEDIA3_DISCARD_US = 500_000L
 
 /**
  * How far ahead a paused film is loaded ([PlayerLoads]): more than Media3 needs to start again after
