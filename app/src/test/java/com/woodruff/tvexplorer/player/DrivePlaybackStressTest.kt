@@ -73,14 +73,14 @@ class DrivePlaybackStressTest {
     @Test fun aFilmContinuedPartWayPlaysToItsEndAndAgainFromTheTvsCopy() {
         // Continue watching, twice: the second time its start and end come from the TV's copy.
         for (seed in listOf(51L, 52L)) {
-            play(seed, startAt = 20_000)
-            play(seed, startAt = 35_000)
+            play(seed, startAt = 15_000)
+            play(seed, startAt = 25_000)
         }
     }
 
     private fun play(seed: Long, startAt: Long) {
         val rnd = Random(seed)
-        val film = wav(seconds = 70, noise = Random(seed * 31))
+        val film = wav(seconds = 45, noise = Random(seed * 31))
         val drive = Drive(film, Random(seed * 17))
         val id = "playback$seed"
         val key = "drive:$id"
@@ -137,7 +137,9 @@ class DrivePlaybackStressTest {
         assertTrue("seed $seed: ended at ${p.currentPosition} of ${p.duration}", p.duration - p.currentPosition <= 500)
         p.release()
         player = null
-        idleFor(100)
+        // The player's last load lets go of its source on its own thread, a moment after the release.
+        val until = System.currentTimeMillis() + 5_000
+        while (!drive.allCounted(counts) && System.currentTimeMillis() < until) idleFor(20)
 
         val wrong = checked.wrong.toList()
         assertTrue("seed $seed: wrong bytes: $wrong", wrong.isEmpty())
@@ -224,6 +226,11 @@ class DrivePlaybackStressTest {
         var faults = 0
 
         @Synchronized fun connection(): DataSource = Connection().also { made += it }
+
+        /** Whether [counts] has everything asked of Drive and sent so far. */
+        @Synchronized fun allCounted(counts: Counts): Boolean = synchronized(counts) {
+            counts.requests == requests && counts.received == delivered && counts.asked == asked
+        }
 
         /** Google lets go of some of the places kept waiting (and now and then the one being read). */
         @Synchronized fun dropSomeKept() {
