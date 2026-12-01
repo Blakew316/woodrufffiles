@@ -1229,6 +1229,22 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
         )
     }
 
+    /**
+     * The show's subtitle language on its main track ([SubtitleTracks.mainFor]): the files' default flag is ignored
+     * for it ([showTracks]), and Media3 then went by the tracks' order, so an SDH, commentary or signs-only track
+     * listed before the full one came on instead. Never over a track chosen in the menu (or chosen here already).
+     */
+    private fun mainSubtitlesOfShow(p: ExoPlayer, tracks: androidx.media3.common.Tracks) {
+        val language = ShowPrefs.text(this, show())?.takeIf { it != ShowPrefs.OFF } ?: return
+        val text = androidx.media3.common.C.TRACK_TYPE_TEXT
+        val params = p.trackSelectionParameters
+        if (params.overrides.values.any { it.type == text } || text in params.disabledTrackTypes) return
+        if (!SubtitleTracks.sameLanguage(params.preferredTextLanguages.firstOrNull(), language)) return
+        val choices = SubtitleTracks.of(tracks)
+        val pick = SubtitleTracks.mainFor(language, choices.map { it.track }, SubtitleLook.tvCaptionsOn(this))?.let(choices::get) ?: return
+        setOwnParams(p, params.buildUpon().setOverrideForType(androidx.media3.common.TrackSelectionOverride(pick.group.mediaTrackGroup, pick.index)).build())
+    }
+
     /** The track settings this activity applied itself; anything else came from the viewer's menus. */
     private var ownParams: androidx.media3.common.TrackSelectionParameters? = null
     /** The settings before the latest change, to tell what the viewer changed. */
@@ -1930,8 +1946,12 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
                     val changed = userChanged
                     userChanged = emptySet()
                     if (changed.isNotEmpty()) rememberTracks(p, tracks, changed)
-                    // Unless they chose the subtitles themselves, those follow the speech.
-                    if (androidx.media3.common.C.TRACK_TYPE_TEXT !in changed) englishSubtitlesIfForeign(p, tracks)
+                    // Unless they chose the subtitles themselves, those follow the speech, and a show's language
+                    // shows its main track.
+                    if (androidx.media3.common.C.TRACK_TYPE_TEXT !in changed) {
+                        englishSubtitlesIfForeign(p, tracks)
+                        mainSubtitlesOfShow(p, tracks)
+                    }
                     // Known before the first frame plays: the TV can switch while nothing's lost.
                     matchFrameRate(p)
                     updateTrackButtons(p)
@@ -2568,7 +2588,9 @@ internal const val LEADER_WAIT_MS = 2_000L
  *
  * A show's subtitle language ignores the files' own default flag: with the full English track chosen,
  * the next episode showed its signs-only ("forced") or SDH English one, flagged as the file's default.
- * Media3 then picks the chosen language's full track first.
+ * Media3 then picks the chosen language's full track first where the file's flags say which the others
+ * are; where only their names do, or a commentary track comes first, the player puts the main one on
+ * once the tracks are known (PlayerActivity.mainSubtitlesOfShow, [SubtitleTracks.mainFor]).
  */
 @OptIn(UnstableApi::class)
 internal fun showTracks(

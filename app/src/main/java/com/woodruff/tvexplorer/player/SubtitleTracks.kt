@@ -26,6 +26,8 @@ internal data class SubtitleTrack(
     val mime: String? = null,
     /** It's the one showing. */
     val selected: Boolean = false,
+    /** Someone talking over the film ("Director's Commentary"), not its dialogue. */
+    val commentary: Boolean = false,
 ) {
     /** Pictures of words, as on Blu-ray films: they keep their own size ([SubtitleLook]). */
     val pictures: Boolean get() = SubtitleLook.isPictures(mime)
@@ -84,6 +86,7 @@ internal object SubtitleTracks {
                     sdh = f.roleFlags and (C.ROLE_FLAG_CAPTION or C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND) != 0 || SDH_WORDS.containsMatchIn(label.orEmpty()),
                     mime = ownFormat(f),
                     selected = g.isTrackSelected(i),
+                    commentary = f.roleFlags and C.ROLE_FLAG_COMMENTARY != 0 || COMMENTARY_WORDS.containsMatchIn(label.orEmpty()),
                 )
                 SubtitleChoice(track, g, i)
             }
@@ -142,6 +145,36 @@ internal object SubtitleTracks {
             ?: english.firstOrNull()
     }
 
+    /**
+     * Which of [tracks] shows instead of the one showing, for a show's subtitle [language] ([showTracks]); null keeps
+     * it. A show's language ignores the files' default flag (a signs-only or SDH track flagged as the default came on
+     * in place of the full one), which also took away what told Media3 the main track: among the tracks of one
+     * language it went by their order, and an SDH, commentary or signs-only one listed first came on. Of the tracks in
+     * the language of the one showing, one that's none of those wins, the first such, as Media3's own choice makes it
+     * where a file's flags are right; with none, an SDH one, then commentary, then signs-only. With the TV's caption
+     * setting on ([captions]) SDH counts as main: Media3 asks for captions then, and its choice between the two stands.
+     * Only when the one showing is in [language] (nothing else is the show's choice).
+     */
+    fun mainFor(language: String, tracks: List<SubtitleTrack>, captions: Boolean): Int? {
+        val shown = tracks.indexOfFirst { it.selected }
+        if (shown < 0 || !sameLanguage(tracks[shown].language, language)) return null
+        fun rank(t: SubtitleTrack): Int = when {
+            t.forced -> 3
+            t.commentary -> 2
+            t.sdh && !captions -> 1
+            else -> 0
+        }
+        val best = tracks.indices.filter { tracks[it].language.equals(tracks[shown].language, ignoreCase = true) }
+            .minByOrNull { rank(tracks[it]) } ?: return null
+        return best.takeIf { rank(tracks[it]) < rank(tracks[shown]) }
+    }
+
+    /** Whether two language tags are one language ("en", "en-US", "en_GB"), whatever their region. */
+    internal fun sameLanguage(a: String?, b: String?): Boolean {
+        fun main(tag: String?) = tag?.lowercase(Locale.ROOT)?.replace('_', '-')?.substringBefore('-')?.takeIf { it.isNotEmpty() }
+        return main(a) != null && main(a) == main(b)
+    }
+
     /** The Subtitle size menu: Small, Standard, Large, the current one ticked. */
     fun sizeRows(current: SubtitleSize, choose: (SubtitleSize) -> Unit): List<TvMenu.Row> =
         SubtitleSize.entries.map { s -> TvMenu.Row(s.label, checked = s == current) { choose(s) } }
@@ -157,4 +190,5 @@ internal object SubtitleTracks {
     private val FILE_NAME = Regex("""(?i)\.(srt|vtt|webvtt|ass|ssa|sub|idx|sup)$""")
     private val SDH_WORDS = Regex("""(?i)\b(sdh|cc|hoh|hearing[ -]?impaired)\b""")
     private val FORCED_WORDS = Regex("""(?i)\bforced\b""")
+    private val COMMENTARY_WORDS = Regex("""(?i)\bcommentary\b""")
 }

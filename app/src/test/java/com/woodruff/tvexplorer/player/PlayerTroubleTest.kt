@@ -200,6 +200,23 @@ class PlayerTroubleTest {
         assertTrue("$kept", kept.keys.none { it.startsWith("t:") })
     }
 
+    @Test fun aShowsSubtitleLanguageShowsItsMainTrackNotOneListedBeforeIt() {
+        // An episode whose English tracks come signs-only, SDH and commentary first (said by their names alone, as
+        // many files do), the full one last and flagged as the file's default; English kept for the show.
+        val film = subtitledFilm(File(tmp.root, "Backyard Science S01E02.mkv"), listOf("English (Forced)", "English SDH", "Commentary", "English"), default = 3)
+        val shows = com.woodruff.tvexplorer.cloud.EpisodeShows.map.value
+        val show = ShowKeys.of(film.path, film.nameWithoutExtension, shows, ShowKeys.named(RecentStore(app).all(), shows))
+        app.getSharedPreferences("player_shows", android.content.Context.MODE_PRIVATE).edit().putString("t:$show", "en").commit()
+        val c = open(film, at = 5_000)
+        val p = ready(c, 5_000)
+        fun showing() = SubtitleTracks.of(p.currentTracks).filter { it.track.selected }.map { it.track.label }
+        waitFor("the full English track showing", p) { showing() == listOf("English") }
+        idle(200)
+        assertEquals(listOf("English"), showing())
+        // The player's own choice, not the viewer's: the show's choice stays as it was.
+        assertEquals("en", ShowPrefs.text(app, show))
+    }
+
     @Test fun aStopThatKeepsNothingLeavesTheLastStopAsItWas() {
         // Opened and left untouched twice (the app row, and out again): the family's progress saved on another TV
         // between the two stops is newer than this TV's last stop, and must stay so.
@@ -445,6 +462,47 @@ class PlayerTroubleTest {
         fun block(track: Int) = el(0xA3, byteArrayOf((0x80 or track).toByte(), 0, 0, 0x80.toByte()), second)
         val clusters = (0 until seconds).map { s -> el(0x1F43B675, uint(0xE7, s * 1000L), block(1), block(2)) }
         // Where each cluster starts, from the start of the segment's content (numbers of a fixed size: the same size wherever they are).
+        fun cues(first: Long): ByteArray {
+            var at = first
+            return el(0x1C53BB6B, *clusters.mapIndexed { s, c -> el(0xBB, uint(0xB3, s * 1000L), el(0xB7, uint(0xF7, 1), uint(0xF1, at))).also { at += c.size } }.toTypedArray())
+        }
+        val first = (info.size + tracks.size + cues(0).size).toLong()
+        file.writeBytes(header + el(0x18538067, info, tracks, cues(first), *clusters.toTypedArray()))
+        return file
+    }
+
+    /**
+     * [seconds] of silence as a Matroska film with one sound track (English) and an English subtitle track for each of
+     * [names] (each called that inside the film, the one at [default] flagged as the file's default): the subtitle tracks
+     * are only for choosing, so they hold no lines. Built as [spanishFilm]'s.
+     */
+    private fun subtitledFilm(file: File, names: List<String>, default: Int, seconds: Int = 20): File {
+        val rate = 8_000
+        val second = ByteArray(rate * 2)
+        fun id(v: Long) = ByteArray(if (v > 0xFFFFFF) 4 else if (v > 0xFFFF) 3 else if (v > 0xFF) 2 else 1).also { b ->
+            for (i in b.indices) b[i] = (v shr (8 * (b.size - 1 - i))).toByte()
+        }
+        fun el(i: Long, vararg data: ByteArray): ByteArray {
+            val body = java.io.ByteArrayOutputStream().apply { data.forEach { write(it) } }.toByteArray()
+            val size = ByteArray(8).also { s -> s[0] = 1; for (k in 1..7) s[k] = (body.size.toLong() shr (8 * (7 - k))).toByte() }
+            return id(i) + size + body
+        }
+        fun uint(i: Long, v: Long) = el(i, ByteArray(8) { (v shr (8 * (7 - it))).toByte() })
+        fun float(i: Long, v: Double) = el(i, java.nio.ByteBuffer.allocate(8).putDouble(v).array())
+        fun text(i: Long, s: String) = el(i, s.toByteArray())
+        val sound = el(
+            0xAE, uint(0xD7, 1), uint(0x73C5, 1), uint(0x83, 2), uint(0x88, 1), text(0x86, "A_PCM/INT/LIT"), text(0x22B59C, "eng"),
+            el(0xE1, float(0xB5, rate.toDouble()), uint(0x9F, 1), uint(0x6264, 16)),
+        )
+        // Subtitle tracks (type 0x11) of UTF-8 text, each with its name (0x536E).
+        val subtitles = names.mapIndexed { i, name ->
+            val n = i + 2L
+            el(0xAE, uint(0xD7, n), uint(0x73C5, n), uint(0x83, 0x11), uint(0x88, if (i == default) 1 else 0), text(0x86, "S_TEXT/UTF8"), text(0x22B59C, "eng"), text(0x536E, name))
+        }
+        val header = el(0x1A45DFA3, uint(0x4286, 1), uint(0x42F7, 1), uint(0x42F2, 4), uint(0x42F3, 8), text(0x4282, "matroska"), uint(0x4287, 4), uint(0x4285, 2))
+        val info = el(0x1549A966, uint(0x2AD7B1, 1_000_000), float(0x4489, seconds * 1000.0))
+        val tracks = el(0x1654AE6B, sound, *subtitles.toTypedArray())
+        val clusters = (0 until seconds).map { s -> el(0x1F43B675, uint(0xE7, s * 1000L), el(0xA3, byteArrayOf(0x81.toByte(), 0, 0, 0x80.toByte()), second)) }
         fun cues(first: Long): ByteArray {
             var at = first
             return el(0x1C53BB6B, *clusters.mapIndexed { s, c -> el(0xBB, uint(0xB3, s * 1000L), el(0xB7, uint(0xF7, 1), uint(0xF1, at))).also { at += c.size } }.toTypedArray())

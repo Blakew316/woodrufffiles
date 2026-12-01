@@ -132,6 +132,39 @@ class SubtitleTracksTest {
         assertEquals(listOf("This TV’s caption settings choose the size."), said)
     }
 
+    @Test fun aShowsSubtitleLanguageGetsItsMainTrackNotOneListedBeforeIt() {
+        // Media3's pick for the show's English with the files' default flag ignored: the first English track.
+        val sdhFirst = listOf(SubtitleTrack("en", sdh = true, selected = true), SubtitleTrack("en", label = "English"), SubtitleTrack("es"))
+        assertEquals(1, SubtitleTracks.mainFor("en", sdhFirst, captions = false))
+        val commentaryFirst = listOf(SubtitleTrack("en", label = "Commentary", commentary = true, selected = true), SubtitleTrack("en"))
+        assertEquals(1, SubtitleTracks.mainFor("en", commentaryFirst, captions = false))
+        val signsFirst = listOf(SubtitleTrack("en", forced = true, selected = true), SubtitleTrack("en", sdh = true), SubtitleTrack("en"))
+        assertEquals(2, SubtitleTracks.mainFor("en", signsFirst, captions = false))
+        // The main one showing already: kept.
+        assertEquals(null, SubtitleTracks.mainFor("en", listOf(SubtitleTrack("en", selected = true), SubtitleTrack("en", sdh = true)), captions = false))
+        // No main one: SDH before commentary before signs-only, and nothing better than what shows is kept.
+        assertEquals(1, SubtitleTracks.mainFor("en", listOf(SubtitleTrack("en", forced = true, selected = true), SubtitleTrack("en", sdh = true), SubtitleTrack("en", commentary = true)), captions = false))
+        assertEquals(null, SubtitleTracks.mainFor("en", listOf(SubtitleTrack("en", forced = true, selected = true)), captions = false))
+        // The TV's caption setting on: Media3 asks for SDH, and its choice stands (still not commentary or signs-only).
+        assertEquals(null, SubtitleTracks.mainFor("en", sdhFirst, captions = true))
+        assertEquals(null, SubtitleTracks.mainFor("en", listOf(SubtitleTrack("en", selected = true), SubtitleTrack("en", sdh = true)), captions = true))
+        assertEquals(1, SubtitleTracks.mainFor("en", listOf(SubtitleTrack("en", commentary = true, selected = true), SubtitleTrack("en", sdh = true)), captions = true))
+        // Only within the language showing, and only when that's the show's.
+        assertEquals(null, SubtitleTracks.mainFor("en", listOf(SubtitleTrack("pt-br", sdh = true, selected = true), SubtitleTrack("pt")), captions = false))
+        assertEquals(null, SubtitleTracks.mainFor("es", sdhFirst, captions = false))
+        assertEquals(null, SubtitleTracks.mainFor("en", listOf(SubtitleTrack("en"), SubtitleTrack("en", sdh = true)), captions = false))
+        assertEquals(1, SubtitleTracks.mainFor("en-us", listOf(SubtitleTrack("en-US", sdh = true, selected = true), SubtitleTrack("en-us")), captions = false))
+    }
+
+    @Test fun commentaryIsToldByItsRoleOrItsName() {
+        fun track(label: String?, roles: Int = 0) = SubtitleTracks.of(
+            Tracks(listOf(Tracks.Group(TrackGroup(Format.Builder().setSampleMimeType(MimeTypes.APPLICATION_SUBRIP).setLanguage("en").setLabel(label).setRoleFlags(roles).build()), false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(false)))),
+        ).single().track
+        assertTrue(track("Director's Commentary").commentary)
+        assertTrue(track(null, C.ROLE_FLAG_COMMENTARY).commentary)
+        assertFalse(track("English").commentary)
+    }
+
     @Test fun theSizeMenuTicksTheOneChosen() {
         var chosen: SubtitleSize? = null
         val rows = SubtitleTracks.sizeRows(SubtitleSize.STANDARD) { chosen = it }
