@@ -213,8 +213,10 @@ class CompanionRoutes(private val ctx: Context) {
                 }
                 else -> key to (Uri.parse(key).lastPathSegment ?: key)
             }
-            // A resume starts where this TV last stopped it (the player reads it), not where the phone was told.
-            val position = if (!WatchStart.resumes(b) && b.has("position")) b.optLong("position").coerceAtLeast(0) else null
+            // A resume starts where this TV last stopped it (the player reads it), not where the phone was told;
+            // where it is now, when it's the one playing here.
+            val position = if (!WatchStart.resumes(b) && b.has("position")) b.optLong("position").coerceAtLeast(0)
+            else if (WatchStart.resumes(b)) WatchStart.live(item) else null
             started(launch(PlayerActivity.intent(ctx, listOf(item), listOf(b.optString("title").ifBlank { name }), item, position), hold = true))
         }
         // A Drive video from the phone, the hub, or another TV for Watch together. A resume starts where
@@ -227,7 +229,10 @@ class CompanionRoutes(private val ctx: Context) {
             require(ref is com.woodruff.tvexplorer.player.MediaRef.Drive) { "Only Google Drive videos can be watched together" }
             WatchLibrary.changed()
             val start = WatchStart.of(ctx, b, b.optString("title").ifBlank { "Video" })
-            started(launch(PlayerActivity.intent(ctx, listOf(start.key), listOf(start.title), start.key, start.positionMs), hold = true))
+            // Started for a Watch together (or by a TV that doesn't say, as an older Woodruff and the LG TV):
+            // this player follows the leader. A phone's start doesn't, nor does anything started here later.
+            val follows = b.optBoolean("together", true)
+            started(launch(PlayerActivity.intent(ctx, listOf(start.key), listOf(start.title), start.key, start.positionMs, follows = follows), hold = true))
         }
         // A message the hub pinned: "at" is when it was pinned there (a hub from before sends none),
         // so a TV shows it once, also when the hub sends it again later for a TV that was off.

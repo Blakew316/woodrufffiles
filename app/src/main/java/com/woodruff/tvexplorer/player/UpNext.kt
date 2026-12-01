@@ -2,6 +2,7 @@ package com.woodruff.tvexplorer.player
 
 import com.woodruff.tvexplorer.cloud.DriveFile
 import com.woodruff.tvexplorer.data.FileKind
+import com.woodruff.tvexplorer.data.FileTypes
 import com.woodruff.tvexplorer.tmdb.Tmdb
 
 /**
@@ -84,6 +85,19 @@ object UpNext {
         return videos.mapNotNull { f -> Tmdb.episodeNumber(f.name, season)?.let { f to it } }
             .minWithOrNull(compareBy<Pair<DriveFile, Pair<Int, Int>>>({ it.second.first }, { it.second.second }))?.first
             ?: videos.firstOrNull { ShowPrefs.isEpisode(it.name) }
+    }
+
+    /**
+     * The next season's episodes to queue: from its [first] on, in its listing's order ([seasonItems]: Drive's
+     * name order, as a season's own episodes are queued as it starts), videos named like episodes only (no
+     * subtitle files, extras or trailers); at most [most]. Only [first] when it isn't among them. Only its first
+     * was queued: after it the player went on to the season after that (Season 2's other episodes skipped), or
+     * closed when there was none.
+     */
+    fun seasonFrom(seasonItems: List<DriveFile>, first: DriveFile, most: Int = 300): List<DriveFile> {
+        val episodes = seasonItems.filter { it.kind == FileKind.VIDEO && !FileTypes.isSidecar(it.name) && ShowPrefs.isEpisode(it.name) }
+        val at = episodes.indexOfFirst { it.id == first.id }
+        return if (at < 0) listOf(first) else episodes.drop(at).take(most)
     }
 }
 

@@ -48,6 +48,21 @@ class UpNextTest {
         assertEquals("w1", UpNext.firstEpisode(listOf(video("w3", "Episode 3.mp4"), video("w1", "Episode 1.mp4")), 4)?.id)
     }
 
+    @Test fun theNextSeasonIsQueuedWholeFromItsFirstEpisode() {
+        // Only its first episode was queued: after it the player went on to the season after (Season 2's
+        // other episodes skipped), or closed when there was none.
+        val season = listOf(
+            folder("extras", "Featurettes"), video("trailer", "Season 2 Trailer.mkv"),
+            video("e1", "Show S02E01 - Pilot.mkv"), DriveFile("s1", "Show S02E01 - Pilot.en.srt", "application/x-subrip", 0, 0, null),
+            video("e2", "Show S02E02.mkv"), video("e3", "Show S02E03.mkv"),
+        )
+        val first = UpNext.firstEpisode(season, 2)!!
+        assertEquals(listOf("e1", "e2", "e3"), UpNext.seasonFrom(season, first).map { it.id })
+        // At most so many, and the first alone when the listing doesn't have it as an episode.
+        assertEquals(listOf("e1", "e2"), UpNext.seasonFrom(season, first, most = 2).map { it.id })
+        assertEquals(listOf("x"), UpNext.seasonFrom(season, video("x", "Elsewhere.mkv")).map { it.id })
+    }
+
     @Test fun noFirstEpisodeWhenNothingLooksLikeOne() {
         assertNull(UpNext.firstEpisode(listOf(video("b", "Behind the scenes.mp4"), folder("f", "S01E01")), 2))
         assertNull(UpNext.firstEpisode(emptyList(), 2))

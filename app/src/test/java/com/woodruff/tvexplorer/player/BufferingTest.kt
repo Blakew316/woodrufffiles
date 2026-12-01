@@ -56,7 +56,7 @@ class BufferingTest {
     @Test fun aSignInThatEndedIsACardWithNoRing() {
         val card = look(waitingMs = 20_000, stall = Stall.SIGNED_OUT)
         assertEquals(
-            BufferingLook(ring = false, caption = "Sign in to Google Drive again", detail = "Open Streaming on this TV and scan the code with your phone."),
+            BufferingLook(ring = false, caption = "Sign in to Google Drive again", detail = "Open Streaming on this TV and scan the code with your phone, or do it from the phone app."),
             card,
         )
         assertEquals(card, look(waitingMs = null, stall = Stall.SIGNED_OUT, reduced = true))

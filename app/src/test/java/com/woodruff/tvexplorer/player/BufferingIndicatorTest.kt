@@ -99,7 +99,7 @@ class BufferingIndicatorTest {
         assertEquals(View.GONE, disc.visibility)
         assertFalse(ring.spinning)
         assertEquals(root.height / 2f, centreOf(caption).second, 1f)
-        assertEquals("Sign in to Google Drive again\nOpen Streaming on this TV and scan the code with your phone.", caption.text.toString())
+        assertEquals("Sign in to Google Drive again\nOpen Streaming on this TV and scan the code with your phone, or do it from the phone app.", caption.text.toString())
     }
 
     @Test fun theRingTurnsOnlyWhileItsUp() {

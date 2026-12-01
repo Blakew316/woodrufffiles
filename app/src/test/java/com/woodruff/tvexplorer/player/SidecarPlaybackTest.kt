@@ -143,6 +143,25 @@ class SidecarPlaybackTest {
         assertEquals(0, p.trackSelectionParameters.preferredTextRoleFlags)
     }
 
+    @Test fun theShowsSubtitleLanguageGetsTheFullTrackNotTheForcedOneFlaggedAsTheDefault() {
+        // A common way episodes are muxed: "English (Forced)" flagged as the file's default, and the full English
+        // track not. The full one was chosen in episode 1 (kept for the show as "en"); episode 2 showed signs only.
+        val dir = tmp.newFolder("Films")
+        val film = wav(File(dir, "Show S01E02.wav"))
+        val forced = File(dir, "Show S01E02.en.forced.srt").apply { writeBytes("1\n00:00:00,100 --> 00:00:00,900\n[SIGN]\n\n".toByteArray()) }
+        val full = File(dir, "Show S01E02.en.srt").apply { writeBytes("1\n00:00:00,100 --> 00:00:00,900\nHello\n\n".toByteArray()) }
+        val configs = listOf(
+            MediaItem.SubtitleConfiguration.Builder(SidecarLoading.mark(Uri.fromFile(forced))).setMimeType("application/x-subrip").setLanguage("en")
+                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT or C.SELECTION_FLAG_FORCED).build(),
+            MediaItem.SubtitleConfiguration.Builder(SidecarLoading.mark(Uri.fromFile(full))).setMimeType("application/x-subrip").setLanguage("en").build(),
+        )
+        val p = prepared(film, emptyList(), configs = configs)
+        // As the player starts an episode of a show whose subtitles are English.
+        p.trackSelectionParameters = showTracks(p.trackSelectionParameters, audio = null, text = "en", captionsOn = false)
+        waitFor("the full English track showing") { SubtitleTracks.of(p.currentTracks).any { it.track.selected && !it.track.forced } }
+        assertTrue(SubtitleTracks.of(p.currentTracks).none { it.track.selected && it.track.forced })
+    }
+
     private fun settle() {
         repeat(25) {
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
@@ -186,6 +205,7 @@ class SidecarPlaybackTest {
     private fun prepared(
         film: File, sidecars: List<Sidecar>,
         sources: DataSource.Factory = SidecarLoading.dataSourceFactory(DefaultDataSource.Factory(context)), subtitles: String? = null,
+        configs: List<MediaItem.SubtitleConfiguration> = sidecars.map(Sidecars::configuration),
     ): ExoPlayer {
         val p = ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(sources).setSubtitleParserFactory(SidecarLoading.parserFactory()))
@@ -196,7 +216,7 @@ class SidecarPlaybackTest {
             override fun onPlayerError(error: PlaybackException) { failed = error }
         })
         p.setMediaItem(
-            MediaItem.Builder().setUri(Uri.fromFile(film)).setSubtitleConfigurations(sidecars.map(Sidecars::configuration)).build(),
+            MediaItem.Builder().setUri(Uri.fromFile(film)).setSubtitleConfigurations(configs).build(),
         )
         if (subtitles != null) p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setPreferredTextLanguage(subtitles).build()
         p.prepare()

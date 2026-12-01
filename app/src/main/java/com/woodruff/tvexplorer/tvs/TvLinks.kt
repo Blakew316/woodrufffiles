@@ -476,10 +476,12 @@ object TvLinks {
      * it's found (Watch together: it catches up with the leader); a phone's own start isn't, since a
      * film starting there seconds after the phone said "didn't respond" would be a surprise.
      * [resume]: [tv] starts it where the family last stopped, which it knows best ([positionMs] is
-     * for a TV on an older Woodruff); [latest]: a show's newest episode there.
+     * for a TV on an older Woodruff); [latest]: a show's newest episode there. [together]: a Watch
+     * together, whose leader [tv]'s player then follows; a phone's start there doesn't (false). A start
+     * that doesn't say (an older Woodruff, the LG TV) is taken as one.
      */
-    fun watch(tv: LinkedTv, key: String, title: String, positionMs: Long, again: Boolean = true, resume: Boolean = false, latest: Boolean = false): JSONObject {
-        val body = JSONObject().put("key", key).put("title", title).put("position", positionMs)
+    fun watch(tv: LinkedTv, key: String, title: String, positionMs: Long, again: Boolean = true, resume: Boolean = false, latest: Boolean = false, together: Boolean = true): JSONObject {
+        val body = JSONObject().put("key", key).put("title", title).put("position", positionMs).put("together", together)
             .apply { if (resume) put("resume", true); if (latest) put("latest", true) }.toString()
         var answer = JSONObject()
         reach(tv, again) { t -> answer = answerOf(request("${t.base}/api/watch?k=${enc(t.key)}", "POST", body)) }
@@ -582,9 +584,12 @@ object TvLinks {
         reach(tv, again = true) { t -> request("${t.base}/api/notice?k=${enc(t.key)}", "POST", json) }
     }
 
-    /** Watch together: the leader's position and play/pause, for [tv] to follow. */
-    fun sync(tv: LinkedTv, key: String, positionMs: Long, playing: Boolean) {
-        val json = JSONObject().put("key", key).put("position", positionMs).put("playing", playing).put("at", System.currentTimeMillis()).toString()
+    /**
+     * Watch together: the leader's position and play/pause, for [tv] to follow. [at]: when the leader read them
+     * (the wall clock), so [tv] can tell an older message that came in late from the newest.
+     */
+    fun sync(tv: LinkedTv, key: String, positionMs: Long, playing: Boolean, at: Long = System.currentTimeMillis()) {
+        val json = JSONObject().put("key", key).put("position", positionMs).put("playing", playing).put("at", at).toString()
         // Never sent again: it would be out of date, and the leader sends a fresh one every few seconds.
         reach(tv, again = false) { t -> request("${t.base}/api/sync?k=${enc(t.key)}", "POST", json) }
     }

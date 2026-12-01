@@ -397,7 +397,7 @@ class WatchRoutes(
         val tv = TvLinks.find(id) ?: throw IllegalArgumentException("That TV isn’t linked any more.")
         val answer = try {
             // A resume starts where that TV knows the family last stopped (its own spot included), not at this TV's.
-            TvLinks.watch(tv, key, title, position, again = false, resume = WatchStart.resumes(b), latest = WatchStart.goesOn(b))
+            TvLinks.watch(tv, key, title, position, again = false, resume = WatchStart.resumes(b), latest = WatchStart.goesOn(b), together = false)
         } catch (e: TvLinks.Refused) {
             throw IllegalArgumentException("${tv.name}: ${e.message}")
         } catch (e: IOException) {

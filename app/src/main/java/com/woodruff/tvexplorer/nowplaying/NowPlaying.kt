@@ -35,6 +35,12 @@ data class Playing(
     val key: String? = null,
     val hasNext: Boolean = false,
     val seekable: Boolean = true,
+    /**
+     * Woodruff's own player: the item it plays (its media id, a file on this TV's too), and where,
+     * for a resume of that same item started over it ([com.woodruff.tvexplorer.server.WatchStart.live]).
+     * Stays on this TV.
+     */
+    val item: String? = null,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("title", title).put("subtitle", subtitle ?: "").put("app", app)

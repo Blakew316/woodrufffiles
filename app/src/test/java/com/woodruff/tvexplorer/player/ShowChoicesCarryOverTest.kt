@@ -99,6 +99,35 @@ class ShowChoicesCarryOverTest {
         assertEquals(listOf("drive:film"), store.all().map { it.key })
     }
 
+    @Test fun eachItemStartsFromItsOwnShowsChoicesNotTheLastOnesPicks() {
+        // The last item's: a French film's sound, a commentary track picked in its menu, and Off's "no captions".
+        val group = androidx.media3.common.TrackGroup(
+            "2", androidx.media3.common.Format.Builder().setSampleMimeType(androidx.media3.common.MimeTypes.AUDIO_AC3).setLanguage("en").build(),
+        )
+        val last = androidx.media3.common.TrackSelectionParameters.Builder(c)
+            .setPreferredAudioLanguage("fr")
+            .setOverrideForType(androidx.media3.common.TrackSelectionOverride(group, 0))
+            .setIgnoredTextSelectionFlags(androidx.media3.common.C.SELECTION_FLAG_FORCED.inv())
+            .setPreferredTextRoleFlags(0)
+            .build()
+        // The next film has no choices of its own: Media3's own start, captions asked for when the TV's caption setting is on.
+        val next = showTracks(last, audio = null, text = null, captionsOn = true)
+        assertEquals(emptyList<String>(), next.preferredAudioLanguages)
+        assertEquals(emptyList<Any>(), next.overrides.values.filter { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO })
+        assertEquals(0, next.ignoredTextSelectionFlags)
+        assertEquals(androidx.media3.common.C.ROLE_FLAG_CAPTION or androidx.media3.common.C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND, next.preferredTextRoleFlags)
+        assertEquals(0, showTracks(last, audio = null, text = null, captionsOn = false).preferredTextRoleFlags)
+        // A show's own choices: its sound, and its subtitles' language with the files' default flag ignored.
+        val show = showTracks(last, audio = "de", text = "en", captionsOn = false)
+        assertEquals(listOf("de"), show.preferredAudioLanguages)
+        assertEquals(listOf("en"), show.preferredTextLanguages)
+        assertEquals(androidx.media3.common.C.SELECTION_FLAG_DEFAULT, show.ignoredTextSelectionFlags)
+        // Off as the menu's Off: only signs-only subtitles.
+        val off = showTracks(last, audio = null, text = ShowPrefs.OFF, captionsOn = true)
+        assertEquals(androidx.media3.common.C.SELECTION_FLAG_FORCED.inv(), off.ignoredTextSelectionFlags)
+        assertEquals(0, off.preferredTextRoleFlags)
+    }
+
     @Test fun aRemakeAndItsOriginalHaveATileEachWhenTheirEntriesAreKnown() {
         EpisodeShows.remember(c, mapOf("drive:n1" to "folder2017", "drive:o1" to "folder1987"))
         val store = RecentStore(c)

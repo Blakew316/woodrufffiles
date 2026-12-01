@@ -97,6 +97,28 @@ class WatchStartTest {
         assertEquals(0L, shadowApp.nextStartedActivity.getLongExtra("position", -1L))
     }
 
+    @Test fun aResumeOfTheFilmPlayingHereStartsWhereItIsNow() {
+        // Saved half a minute ago (every 30 s of play); the film playing here has gone on since, to 12:34.
+        RecentStore(ctx).save("drive:e4", "Backyard Science (2019) - S02E04 - The Rain", 720_000, 3_000_000)
+        com.woodruff.tvexplorer.nowplaying.NowPlaying.ownPlayer = com.woodruff.tvexplorer.nowplaying.Playing(
+            "Backyard Science (2019) - S02E04 - The Rain", null, "Woodruff Family", playing = true,
+            positionMs = 754_000, durationMs = 3_000_000, key = "drive:e4", item = "drive:e4",
+        )
+        try {
+            // The phone's Resume for this TV, and Watch together bringing another TV along: where it is.
+            assertEquals(754_000L, WatchStart.of(ctx, body("drive:e4", 0, resume = true), "x").positionMs)
+            assertEquals(754_000L, WatchStart.spotted(ctx, body("drive:e4", 0, resume = true), "x").positionMs)
+            post("/api/watch", body("drive:e4", 0, resume = true))
+            assertEquals(754_000L, shadowApp.nextStartedActivity.getLongExtra("position", -1L))
+            // Another film: as before (one known here, the player reads its spot); Start Over: where it says.
+            RecentStore(ctx).save("drive:e5", "Backyard Science (2019) - S02E05 - The Volcano", 60_000, 3_000_000)
+            assertNull(WatchStart.of(ctx, body("drive:e5", 0, resume = true), "x").positionMs)
+            assertEquals(0L, WatchStart.of(ctx, body("drive:e4", 0), "x").positionMs)
+        } finally {
+            com.woodruff.tvexplorer.nowplaying.NowPlaying.ownPlayer = null
+        }
+    }
+
     @Test fun thePhonesWatchTabIsBuiltAgainOnceTheOtherTvsProgressIsIn() {
         var built = 0
         WatchHome.get { built++; "{}" }

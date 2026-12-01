@@ -100,6 +100,13 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
     private var session: MediaSession? = null
     /** Playing or paused when the player last stopped, so it comes back the same way. */
     private var savedPlayWhenReady: Boolean? = null
+    /**
+     * The sound and subtitle tracks and the speed chosen when the player last stopped, so it comes back
+     * with them (a look at the doorbell, the screensaver, Home and back): the show keeps only their
+     * language, and of two English tracks the other one came back, at normal speed.
+     */
+    private var savedTrackParams: androidx.media3.common.TrackSelectionParameters? = null
+    private var savedSpeed: Float? = null
     /** What a picture is awaited for (the start, a seek) and since when, for the log. */
     private var waitingForPicture: Pair<String, Long>? = null
 
@@ -436,6 +443,7 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
             key = phoneKey(p.currentMediaItem?.mediaId),
             hasNext = p.hasNextMediaItem(),
             seekable = p.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM),
+            item = p.currentMediaItem?.mediaId,
         )
     }
 
@@ -585,15 +593,46 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
         retry.stop()
     }
 
+    /** Waits, while the player is started, for the Drive sign-in to be put right ([watchDriveSignIn]). */
+    private var signInJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * A film stopped at "Sign in to Google Drive again" or "Google Drive keys not accepted" ([checkDriveSignIn])
+     * plays again by itself once that's put right without leaving it: the TV signed in again from the phone's
+     * sign-in sheet, or a sign-in handed over by the Woodruff app. Nothing was watching for that, and the card
+     * stayed over the frozen film until someone pressed Play.
+     */
+    private fun watchDriveSignIn() {
+        val app = applicationContext
+        signInJob = lifecycleScope.launch {
+            GoogleAuth.accountChanges.collect { grant ->
+                if (grant != GoogleAuth.Grant.DRIVE || stall?.stopped != true) return@collect
+                val p = player ?: return@collect
+                // Read off the main thread: the sign-in and the keys are in the TV's secret store.
+                val fixed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { GoogleAuth.isConnected(app) && !GoogleAuth.keysRefused(app, GoogleAuth.Grant.DRIVE) }.getOrDefault(false)
+                }
+                if (!fixed || player !== p || stall?.stopped != true) return@collect
+                android.util.Log.i("Player", "Google Drive signed in again: trying ${p.currentMediaItem?.mediaId} again")
+                clearStall()
+                // A new sign-in: the film's one try at once is its own again.
+                retryAtOnce.played()
+                if (p.playbackState == Player.STATE_IDLE) p.prepare()
+                updateLoading()
+            }
+        }
+    }
+
     /** The film plays (or is loaded and ready) again: the stall is over. */
     private fun clearStall() {
         stallTries = 0
+        // Media3 brings the controls up by itself again (held back while it stalled, or waited for a try in place).
+        view.controllerAutoShow = true
         if (stalledKey == null && stall == null) return
         stalledKey = null
         stall = null
         stalledSince = null
         stopTrying()
-        view.controllerAutoShow = true
     }
 
     /**
@@ -654,6 +693,11 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
         if (playingSince != null) playingSince = now
         android.util.Log.w("Player", "Trying $key again where it was in $wait ms (${error.errorCodeName}, $inPlaceTries of $allowed)", error)
         countdown.postDelayed({ if (player === p && p.playbackState == Player.STATE_IDLE && p.currentMediaItem?.mediaId == key) p.prepare() }, wait)
+        // Waiting to try again, as after a dropped connection (stalled): the ring, from now, and not
+        // Media3's controls with a Play button over the frozen picture (it brings them up whenever the
+        // player is idle), which looked as if the film had paused by itself. clearStall brings them back.
+        view.controllerAutoShow = false
+        waitClock.startNow(now)
         updateLoading()
         return true
     }
@@ -694,6 +738,16 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
     private var followJob: kotlinx.coroutines.Job? = null
     /** When the leader last said where it is (this TV follows one): the screen stays on meanwhile. */
     private var syncedAt: Long? = null
+    /** When the leader read the newest of its messages applied here (its wall clock): an older one that came in late is dropped. */
+    private var lastSyncAt = 0L
+
+    /**
+     * This player was started to follow a Watch together's leader (/api/watch): only such a player
+     * follows. Every player but the leader did, so a TV that had left the Watch together, or was asked
+     * and never joined, and then played an episode of that season by itself, was pulled to the leader's
+     * episode and spot every 10 s.
+     */
+    private val follows get() = intent.getBooleanExtra(EXTRA_FOLLOWS, false)
 
     /**
      * The TVs (their ids) this TV started watching with: only they follow it. Every linked TV did, and
@@ -706,35 +760,53 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
         val p = player ?: return
         val key = p.currentMediaItem?.mediaId ?: return
         val pos = p.currentPosition
-        val playing = p.playWhenReady
+        val playing = leaderPlaying(p.playWhenReady, p.playbackState, waitClock.waitedMs(p.playbackState, android.os.SystemClock.elapsedRealtime()))
+        // When it was read, kept with it: the messages go out one by one, and can arrive out of order.
+        val at = System.currentTimeMillis()
         val app = applicationContext
         val with = together
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            com.woodruff.tvexplorer.tvs.TvLinks.forEachLinked(app) { if (with == null || it.id in with) com.woodruff.tvexplorer.tvs.TvLinks.sync(it, key, pos, playing) }
+            com.woodruff.tvexplorer.tvs.TvLinks.forEachLinked(app) { if (with == null || it.id in with) com.woodruff.tvexplorer.tvs.TvLinks.sync(it, key, pos, playing, at) }
         }
     }
 
     private fun follow(u: WatchSync.Update) {
         val p = player ?: return
-        if (leader) return
-        syncedAt = android.os.SystemClock.elapsedRealtime()
+        if (leader || !follows) return
+        // Older than the newest applied (a pause sent just after a 10 s message can arrive first): dropped.
+        // Only a little older: a leader whose clock stepped back isn't shut out.
+        if (u.sentAt in 1 until lastSyncAt && lastSyncAt - u.sentAt < STALE_SYNC_MS) return
         // Where the leader is now: its position plus the time the message took (clocks roughly agree on a LAN).
         val lag = (System.currentTimeMillis() - u.sentAt).coerceIn(0, 2_000)
         val target = u.positionMs + if (u.playing) lag else 0
         if (p.currentMediaItem?.mediaId != u.key) {
             // The leader moved on to another episode: follow it there if it's in this queue.
             val i = (0 until p.mediaItemCount).firstOrNull { p.getMediaItemAt(it).mediaId == u.key } ?: return
+            applied(u)
             cancelUpNext()
             aimAt(p, target, exact = true)
             p.seekTo(i, target)
         } else if (kotlin.math.abs(p.currentPosition - target) > if (u.playing) 2_000 else 300) {
+            applied(u)
             // Playing: only correct real drift. Paused: line up exactly on the leader's frame (a seek
             // to the next keyframe would leave this TV up to 1.5 s off, and never corrected).
             aimAt(p, target, exact = true)
             p.seekTo(target)
+        } else {
+            applied(u)
+            // At this episode's end a moment before the leader (within the leeway), Up next up: it waits
+            // there for the leader's own end or its move on. Set playing again, it went on into the next
+            // episode, or sat on the last frame with Up next gone, and was pulled back a moment later.
+            if (upNextPanel.shown) return
         }
         if (u.playing && upNextPanel.shown) cancelUpNext()
         p.playWhenReady = u.playing
+    }
+
+    /** [u] is for this player: the screen stays on with the leader, and older messages are dropped from now on. */
+    private fun applied(u: WatchSync.Update) {
+        syncedAt = android.os.SystemClock.elapsedRealtime()
+        lastSyncAt = maxOf(lastSyncAt, u.sentAt)
     }
     private var sleepAtEnd = false
     private val sleep = Runnable { sleepNow() }
@@ -1102,24 +1174,10 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
         )
     }
 
-    /** This show's audio / subtitle choice, applied when an episode starts. */
+    /** This show's audio / subtitle choice, applied when an episode starts ([showTracks]). */
     private fun applyShowTracks(p: ExoPlayer) {
         val s = show()
-        val audio = ShowPrefs.audio(this, s)
-        val text = ShowPrefs.text(this, s)
-        val textType = androidx.media3.common.C.TRACK_TYPE_TEXT
-        setOwnParams(p, p.trackSelectionParameters.buildUpon().apply {
-            // A new episode starts from the show's choices, not the last one's picks.
-            clearOverridesOfType(textType)
-            setTrackTypeDisabled(textType, false)
-            if (audio != null) setPreferredAudioLanguage(audio)
-            when (text) {
-                null -> setIgnoredTextSelectionFlags(0).setPreferredTextLanguage(null)
-                // Like the menu's own "Off": no subtitles, but signs-only ("forced") ones still show.
-                ShowPrefs.OFF -> setIgnoredTextSelectionFlags(androidx.media3.common.C.SELECTION_FLAG_FORCED.inv()).setPreferredTextLanguage(null).setPreferredTextRoleFlags(0)
-                else -> setIgnoredTextSelectionFlags(0).setPreferredTextLanguage(text)
-            }
-        }.build())
+        setOwnParams(p, showTracks(p.trackSelectionParameters, ShowPrefs.audio(this, s), ShowPrefs.text(this, s), SubtitleLook.tvCaptionsOn(this)))
     }
 
     /** Applies track settings as the player's own (not the viewer's choice), and notes them. */
@@ -1200,10 +1258,11 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
             tracks.groups.none { it.type == textType } -> null // nothing to choose
             else -> {
                 val params = p.trackSelectionParameters
-                // The menu's "Off" (only signs-only subtitles allowed), or text switched off outright.
+                // The menu's "Off" (only signs-only subtitles allowed), or text switched off outright. (A
+                // show's language ignores only the files' default flag: that's not Off.)
                 val off = textType in params.disabledTrackTypes ||
                     (params.overrides.values.none { it.type == textType } &&
-                        (params.ignoredTextSelectionFlags and androidx.media3.common.C.SELECTION_FLAG_FORCED.inv()) != 0)
+                        params.ignoredTextSelectionFlags == androidx.media3.common.C.SELECTION_FLAG_FORCED.inv())
                 if (off) ShowPrefs.OFF else selectedLanguage(textType)
             }
         }
@@ -1299,6 +1358,9 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
         skipCard.hide()
         menu.hide()
         countdown.removeCallbacks(tick)
+        // A spot being chosen in the episode that just ended is dropped, not played: hiding the controls
+        // would land it, and the finished episode went back to its credits behind Up next.
+        timeBar.cancelScrub()
         // The controls make way (they'd come up on their own at the pause): Up next is all there is.
         view.hideController()
         view.useController = false
@@ -1469,8 +1531,11 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
     private var nextSeasonFor: String? = null
 
     /**
-     * The last episode in the queue is in its final minutes: find the first episode of the show's
-     * next season and queue it, so Up next carries on into it. Dropped if the player closes first.
+     * The last episode in the queue is in its final minutes: find the show's next season and queue its
+     * episodes from the first ([UpNext.seasonFrom]), so Up next carries on into it, and on through it.
+     * Dropped if the player closes first. A lookup that couldn't get through (no connection, Google busy,
+     * no token just now) is tried again [NEXT_SEASON_AGAIN_MS] later, while there's time: it used to be
+     * the only try, and the player closed at the season's end instead of going on.
      */
     private fun queueNextSeason(p: ExoPlayer) {
         val item = p.currentMediaItem ?: return
@@ -1483,25 +1548,34 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
         if (show == null || !ShowPrefs.isEpisode(name)) return
         val app = applicationContext
         lifecycleScope.launch {
-            val next = runCatching {
+            val found = runCatching {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val t = tokenOrEmpty().ifEmpty { return@withContext null }
+                    // Couldn't ask: thrown, and asked again. No next season: nothing (asked no more).
+                    val t = tokenOrEmpty().ifEmpty { throw java.io.IOException("No Google token just now") }
                     val showFolder = com.woodruff.tvexplorer.cloud.DriveFile(show, "", com.woodruff.tvexplorer.cloud.DriveFile.FOLDER_MIME, 0, 0, null)
-                    val inShow = com.woodruff.tvexplorer.cloud.FolderCache.list(app, t, showFolder) ?: return@withContext null
-                    val season = UpNext.seasonOf(inShow, com.woodruff.tvexplorer.cloud.DriveApi.parentOf(t, ref.id), name) ?: return@withContext null
-                    val folder = UpNext.nextSeason(inShow, season) ?: return@withContext null
-                    com.woodruff.tvexplorer.cloud.FolderCache.list(app, t, folder)
-                        // Its subtitle files, known before the episode is queued (Media3 takes them only then).
-                        ?.also { SubtitleIndex.learnNow(it) }
-                        ?.let { UpNext.firstEpisode(it, com.woodruff.tvexplorer.tmdb.Tmdb.seasonNumber(folder.name)) }
+                    val inShow = com.woodruff.tvexplorer.cloud.FolderCache.list(app, t, showFolder) ?: throw java.io.IOException("The show's folder wasn't listed")
+                    val season = UpNext.seasonOf(inShow, com.woodruff.tvexplorer.cloud.DriveApi.parentOf(t, ref.id), name) ?: return@withContext emptyList()
+                    val folder = UpNext.nextSeason(inShow, season) ?: return@withContext emptyList()
+                    val listed = com.woodruff.tvexplorer.cloud.FolderCache.list(app, t, folder) ?: throw java.io.IOException("The next season wasn't listed")
+                    // Its subtitle files, known before its episodes are queued (Media3 takes them only then).
+                    SubtitleIndex.learnNow(listed)
+                    val first = UpNext.firstEpisode(listed, com.woodruff.tvexplorer.tmdb.Tmdb.seasonNumber(folder.name)) ?: return@withContext emptyList()
+                    UpNext.seasonFrom(listed, first)
                 }
-            }.getOrNull() ?: return@launch
-            if (player !== p || p.hasNextMediaItem() || p.currentMediaItem?.mediaId != key) return@launch
-            val nextRef = MediaRef.Drive(next.id)
-            // Known as this show's whatever it's called (Continue watching's poster, the same-show checks).
-            com.woodruff.tvexplorer.cloud.EpisodeShows.remember(app, mapOf(nextRef.key to show))
-            learnArt(listOf(next))
-            p.addMediaItem(mediaItem(nextRef.key, com.woodruff.tvexplorer.util.Format.title(next.name)))
+            }
+            val next = found.getOrElse {
+                if (it is kotlinx.coroutines.CancellationException) throw it
+                android.util.Log.w("Player", "Couldn't look for the next season of $key just now: asking again soon", it)
+                kotlinx.coroutines.delay(NEXT_SEASON_AGAIN_MS)
+                if (nextSeasonFor == key) nextSeasonFor = null
+                return@launch
+            }
+            if (next.isEmpty() || player !== p || p.hasNextMediaItem() || p.currentMediaItem?.mediaId != key) return@launch
+            val keys = next.map { MediaRef.Drive(it.id).key }
+            // Known as this show's whatever they're called (Continue watching's poster, the same-show checks).
+            com.woodruff.tvexplorer.cloud.EpisodeShows.remember(app, keys.associateWith { show })
+            learnArt(next)
+            p.addMediaItems(next.map { mediaItem(MediaRef.Drive(it.id).key, com.woodruff.tvexplorer.util.Format.title(it.name)) })
         }
     }
 
@@ -1650,9 +1724,13 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
         if (p != null && p.mediaItemCount > 0) {
             val items = (0 until p.mediaItemCount).map { p.getMediaItemAt(it) }
             // Still up (before Android 9): it stops straight after this.
+            // Its stop is now only if it keeps where it is (onStop's rule).
+            val key = p.currentMediaItem?.mediaId
+            val now = System.currentTimeMillis()
+            val stop = if (key != null && PlayerKeep.touched(playedSinceStart, startSpot, key, p.currentPosition)) now else stoppedAt ?: now
             PlayerKeep.save(
                 outState, items.map { it.mediaId }, items.map { it.mediaMetadata.title?.toString() ?: "" },
-                p.currentMediaItemIndex, p.currentPosition, playing = p.playWhenReady || heldForRate, stoppedAt = System.currentTimeMillis(),
+                p.currentMediaItemIndex, p.currentPosition, playing = p.playWhenReady || heldForRate, stoppedAt = stop,
             )
         } else savedQueue?.let { (keys, titles) ->
             PlayerKeep.save(outState, keys, titles, savedIndex ?: 0, savedPosition ?: 0L, playing = savedPlayWhenReady ?: true, stoppedAt = stoppedAt)
@@ -1763,6 +1841,10 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
             player = p
             p.addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
+                    // A player being let go (onStop): Media3 says one that took over half a second to
+                    // release "timed out", and that isn't a dropped connection to try again over (it
+                    // took the sound back from other apps for good, and spent the film's one try at once).
+                    if (player !== p) return
                     val key = p.currentMediaItem?.mediaId
                     // The start of this film kept on the TV was out of date (a new version in Drive), or
                     // the film couldn't be read from it: once, start it again from Drive alone.
@@ -1876,6 +1958,10 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                     updateScreenOn()
                     updateLoading()
+                    // Paused or played while loading (after a seek, say): the playing state didn't change,
+                    // so nothing told the other TVs, which played on for up to 10 s. (Not before it has
+                    // started, nor while it waits to try again: it says so as it stops.)
+                    if (leader && p.playbackState != Player.STATE_IDLE) sendSync()
                     // Paused by Android because the sound output left: it plays again if that output comes back.
                     // Only a film that was playing: Android says the same of one already paused (by the remote, at
                     // the end of an episode), and that one stays as it was left.
@@ -1908,10 +1994,19 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
                     // A look at the last item's sound that hadn't happened yet is for an item no longer playing.
                     countdown.removeCallbacks(checkSound)
                     // Moved on while waiting to try again (Next pressed): try this one now, not at the
-                    // next try (a sign-in that ended may not matter to it: a film on a USB drive).
-                    if (stalledKey != null && p.playbackState == Player.STATE_IDLE) p.prepare()
-                    autoSubsOn = false
-                    applyShowTracks(p)
+                    // next try (a sign-in that ended may not matter to it: a film on a USB drive). The
+                    // same while the last one waits for its try in place, or stayed on "Can't play":
+                    // Media3 moves an idle player to the next item without loading it, and that try
+                    // is for the item left, so the new one showed its title and never started until
+                    // Play was pressed. (Not the first start, held back for its subtitle files: no error then.)
+                    // Its wait counts from now, not from the last one's.
+                    if (p.playbackState == Player.STATE_IDLE && (stalledKey != null || p.playerError != null)) { waitClock.reset(); p.prepare() }
+                    // Another item: its show's choices. The same one given its subtitle files before it
+                    // started keeps what it has (the tracks it came back with).
+                    if (mediaItem?.mediaId != was) {
+                        autoSubsOn = false
+                        applyShowTracks(p)
+                    }
                     bindTitle(mediaItem)
                     noteDriveFilm(mediaItem)
                     if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
@@ -1937,6 +2032,12 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
             loads.holdNext = p.pauseAtEndOfMediaItems
             noteDriveFilm(p.currentMediaItem)
             applyShowTracks(p)
+            // Back to this player (not a new one): its tracks and speed as they were. As the player's own
+            // settings, not a choice the viewer just made.
+            if (savedPosition != null) {
+                savedTrackParams?.let { setOwnParams(p, it) }
+                savedSpeed?.let(p::setPlaybackSpeed)
+            }
             // Back to it (from the doorbell, the screensaver): as it was, so paused stays paused. A
             // new film plays, unless it's one put back after an update (paused at its spot).
             p.playWhenReady = savedPlayWhenReady ?: !intent.getBooleanExtra(com.woodruff.tvexplorer.update.Restore.EXTRA_PAUSED, false)
@@ -1963,7 +2064,9 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
         reporter.post(report)
         // "Sleep in N minutes" set before the player was covered or left: what's left of it.
         resumeSleepTimer()
-        if (!leader) followJob = lifecycleScope.launch { WatchSync.updates.collect { follow(it) } }
+        lastSyncAt = 0L
+        if (!leader && follows) followJob = lifecycleScope.launch { WatchSync.updates.collect { follow(it) } }
+        watchDriveSignIn()
         doorbellJob = lifecycleScope.launch {
             // A ring's picture from the family's Mac, for its card if it comes after the ring.
             launch { com.woodruff.tvexplorer.nest.AlertPictures.arrivals.collect { doorbellPictureCame(it) } }
@@ -1989,6 +2092,7 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
         stopTrying()
         followJob?.cancel(); followJob = null
         doorbellJob?.cancel(); doorbellJob = null
+        signInJob?.cancel(); signInJob = null
         tokenJob?.cancel(); tokenJob = null
         sidecarJob?.cancel(); sidecarJob = null
         phoneJob?.cancel(); phoneJob = null
@@ -2005,16 +2109,22 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
             savedPosition = p.currentPosition
             // Waiting for the TV's refresh rate isn't a pause.
             savedPlayWhenReady = p.playWhenReady || heldForRate
+            savedTrackParams = p.trackSelectionParameters
+            savedSpeed = p.playbackParameters.speed
             savedQueue = (0 until p.mediaItemCount).map { p.getMediaItemAt(it) }.let { items ->
                 items.map { it.mediaId } to items.map { it.mediaMetadata.title?.toString() ?: "" }
             }
-            p.currentMediaItem?.let { item ->
+            val kept = p.currentMediaItem?.let { item ->
                 keepPlace(RecentItem(item.mediaId, item.mediaMetadata.title?.toString() ?: "", p.currentPosition, p.duration.coerceAtLeast(0), 0))
-            }
+            } == true
             // After what it kept: the spot it saves as it stops is never newer than its stop (PlayerKeep.comeBack).
-            stoppedAt = System.currentTimeMillis()
+            // Left untouched, it kept nothing, and the stop before still counts: moved on, progress another
+            // TV saved since then was taken as older than this TV's own, and never came in.
+            if (kept || stoppedAt == null) stoppedAt = System.currentTimeMillis()
             // The family's other TVs get where it stopped now, before this TV may go to sleep.
             com.woodruff.tvexplorer.cloud.FamilySync.pushNow(this)
+            // Let go of before it's released: what it says as it goes is no longer for this player (onPlayerError).
+            player = null
             p.release()
         }
         // The film closed: what it asked of Google, said in the TV's diagnostics.
@@ -2030,7 +2140,9 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
     /**
      * What's playing and where, so an update puts it back paused at this spot (update/Restore); and
      * whether it's playing, or about to by itself (Up next counting down, the TV switching its
-     * refresh rate), which no update interrupts. Main thread.
+     * refresh rate, a pause Android made while the soundbar's sound dropped for a moment: [NoisyPause]),
+     * which no update interrupts. An update that landed in that moment came back paused for good.
+     * Main thread.
      */
     override fun restoreRoute(): com.woodruff.tvexplorer.update.Restore.Route? {
         val p = player
@@ -2038,7 +2150,7 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
         val (keys, titles) = items?.let { l -> l.map { it.mediaId } to l.map { it.mediaMetadata.title?.toString().orEmpty() } } ?: savedQueue ?: return null
         return com.woodruff.tvexplorer.update.Restore.film(
             keys, titles, p?.currentMediaItemIndex ?: savedIndex ?: 0, p?.currentPosition ?: savedPosition ?: 0L,
-            playing = p != null && (p.playWhenReady || heldForRate || upNextPanel.shown),
+            playing = p != null && (p.playWhenReady || heldForRate || noisyPause != null || upNextPanel.shown),
         )
     }
 
@@ -2046,11 +2158,11 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
      * Where [item] was left: saved for Continue watching, or — watched into the credits (the last
      * 5 %, or the last few seconds) — finished, so it's marked ✓ instead of offered again from there.
      */
-    private fun keepPlace(item: RecentItem) {
+    private fun keepPlace(item: RecentItem): Boolean {
         // Opened and left again as it was (a film come back to from the app row, and out again):
         // nothing to keep. Its spot saved again would be the family's newest, over where another TV
         // has got to with it since, and would bring back one finished there.
-        if (!PlayerKeep.touched(playedSinceStart, startSpot, item.key, item.positionMs)) return
+        if (!PlayerKeep.touched(playedSinceStart, startSpot, item.key, item.positionMs)) return false
         stopCatchingUp()
         val pos = item.positionMs
         // Left before its length was known (Back while it was still opening): keep the length saved
@@ -2058,6 +2170,7 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
         val dur = item.durationMs.takeIf { it > 0 } ?: recent.all().firstOrNull { it.key == item.key }?.durationMs ?: 0L
         if (dur > 0 && (dur - pos < 5_000 || pos >= dur * 0.95)) finished(item.key)
         else if (pos > 0) recent.save(item.key, item.title, pos, dur)
+        return true
     }
 
     /** Seconds played since the place was last saved as it plays ([savePlace]). */
@@ -2280,7 +2393,9 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
                 return true
             }
         } else if (ok) {
-            view.showController()
+            // Only a fresh press: OK held a little long on Up next, Next Episode or Skip Intro repeats,
+            // and its repeats brought the controls up over the episode it had just started.
+            if (event.repeatCount == 0) view.showController()
             return true
         }
         return false
@@ -2334,10 +2449,16 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
         private const val EXTRA_POSITION = "position"
         private const val EXTRA_TOGETHER = "together"
         private const val EXTRA_TOGETHER_WITH = "togetherWith"
+        /** Started to follow a Watch together's leader ([follows]). */
+        private const val EXTRA_FOLLOWS = "follows"
+        /** How much older than the newest a Watch together message may be and still be dropped ([follow]). */
+        private const val STALE_SYNC_MS = 5_000L
         /** Saved state: the film was left by choice (see leftByChoice). */
         private const val KEY_LEFT_BY_CHOICE = "leftByChoice"
         /** How near the end of a season's last episode the next season is looked for. */
         private const val NEXT_SEASON_LEAD_MS = 3 * 60_000L
+        /** How long after a lookup for the next season that couldn't get through it's tried again ([queueNextSeason]). */
+        private const val NEXT_SEASON_AGAIN_MS = 20_000L
         /** Media session ids must differ, and two players can overlap for a moment. */
         private var sessionIds = 0
         /** Players started so far in this process: the latest is the one in front (see inFront). Main thread. */
@@ -2375,8 +2496,11 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
                 .build()
         }
 
-        /** [keys] are [MediaRef] keys; [titles] line up with them. [with]: the TVs (ids) a watch-together leader leads. */
-        fun intent(context: Context, keys: List<String>, titles: List<String>, start: String, positionMs: Long? = null, together: Boolean = false, with: Collection<String>? = null): Intent =
+        /**
+         * [keys] are [MediaRef] keys; [titles] line up with them. [with]: the TVs (ids) a watch-together leader leads.
+         * [follows]: started for a Watch together another TV leads, which this player then follows.
+         */
+        fun intent(context: Context, keys: List<String>, titles: List<String>, start: String, positionMs: Long? = null, together: Boolean = false, with: Collection<String>? = null, follows: Boolean = false): Intent =
             Intent(context, PlayerActivity::class.java)
                 // Each its own: Android tells launches apart without their extras, and a film sent
                 // from the phone into a task a player started (Woodruff had none) only brought that
@@ -2384,6 +2508,7 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
                 .setData(android.net.Uri.fromParts("woodruff", "play-${android.os.SystemClock.elapsedRealtimeNanos()}", null))
                 .putExtra(EXTRA_TOGETHER, together)
                 .apply { if (together && with != null) putStringArrayListExtra(EXTRA_TOGETHER_WITH, ArrayList(with)) }
+                .apply { if (follows && !together) putExtra(EXTRA_FOLLOWS, true) }
                 .apply { if (positionMs != null) putExtra(EXTRA_POSITION, positionMs) }
                 .putStringArrayListExtra(EXTRA_KEYS, ArrayList(keys.ifEmpty { listOf(start) }))
                 .putStringArrayListExtra(EXTRA_TITLES, ArrayList(titles))
@@ -2411,6 +2536,51 @@ internal fun giveWaitingItems(p: Player, given: (MediaItem) -> MediaItem) {
     val current = p.currentMediaItemIndex
     swap(current + 1, p.mediaItemCount)
     swap(0, current)
+}
+
+/**
+ * Whether a Watch together leader tells the others it's playing: meant to play ([playWhenReady]) and moving on,
+ * not idle after trouble ([state]: waiting to try again, or for Google), nor loading ([loadingMs]: for how long)
+ * for longer than the others' own leeway ([LEADER_WAIT_MS]). Told "playing" from a spot that stood still, the other
+ * TVs played on, were sent back to it at each message 10 s apart, and saw the same seconds over and over. A seek's
+ * moment of loading still says playing, so they don't pause (and bring up their controls) at every jump.
+ */
+internal fun leaderPlaying(playWhenReady: Boolean, state: Int, loadingMs: Long?): Boolean =
+    playWhenReady && state != Player.STATE_IDLE && (state != Player.STATE_BUFFERING || (loadingMs ?: 0L) < LEADER_WAIT_MS)
+
+/** See [leaderPlaying]: as long as a following TV may drift while playing before it's put right. */
+internal const val LEADER_WAIT_MS = 2_000L
+
+/**
+ * The track settings an item starts with: [params] (the player's) with its show's choices, [audio] and
+ * [text] (a language, [ShowPrefs.OFF] or nothing), and nothing kept of the last item's picks: the next
+ * item in the queue started with the last one's (a film's French sound carried into the next film, a
+ * commentary track chosen in one episode into the next, and Off's "no captions" past the TV's own
+ * caption setting). [captionsOn]: the TV's caption setting is on, and asks for captions as Media3 does.
+ *
+ * A show's subtitle language ignores the files' own default flag: with the full English track chosen,
+ * the next episode showed its signs-only ("forced") or SDH English one, flagged as the file's default.
+ * Media3 then picks the chosen language's full track first.
+ */
+@OptIn(UnstableApi::class)
+internal fun showTracks(
+    params: androidx.media3.common.TrackSelectionParameters, audio: String?, text: String?, captionsOn: Boolean,
+): androidx.media3.common.TrackSelectionParameters {
+    val textType = C.TRACK_TYPE_TEXT
+    // Media3's own start (TrackSelectionParameters.Builder(context)): captions asked for with the TV's caption setting on.
+    val captions = if (captionsOn) C.ROLE_FLAG_CAPTION or C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND else 0
+    return params.buildUpon().apply {
+        clearOverridesOfType(textType)
+        clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+        setTrackTypeDisabled(textType, false)
+        setPreferredAudioLanguage(audio)
+        when (text) {
+            null -> setIgnoredTextSelectionFlags(0).setPreferredTextLanguage(null).setPreferredTextRoleFlags(captions)
+            // Like the menu's own "Off": no subtitles, but signs-only ("forced") ones still show.
+            ShowPrefs.OFF -> setIgnoredTextSelectionFlags(C.SELECTION_FLAG_FORCED.inv()).setPreferredTextLanguage(null).setPreferredTextRoleFlags(0)
+            else -> setIgnoredTextSelectionFlags(C.SELECTION_FLAG_DEFAULT).setPreferredTextLanguage(text).setPreferredTextRoleFlags(captions)
+        }
+    }.build()
 }
 
 /**
