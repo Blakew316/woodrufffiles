@@ -231,11 +231,15 @@ class DriveChainStressTest {
         fun hop() {
             val places = LongArray(rnd.nextInt(2, 5)) { position() }
             val rounds = rnd.nextInt(3, 16)
-            note("hop between ${places.toList()} for $rounds rounds")
+            // Now and then each load names its end (another reader's, or the TV's copy asking for what's
+            // between its kept pieces): a place kept may go on past it, and the load still ends there.
+            val bounded = rnd.nextInt(4) == 0
+            note("hop between ${places.toList()} for $rounds rounds${if (bounded) ", each load bounded" else ""}")
             repeat(rounds) {
                 for (i in places.indices) {
                     if (places[i] >= size) continue
-                    val got = load(places[i], UNSET, rnd.nextLong(1, 8 * KB))
+                    val length = if (bounded) minOf(size - places[i], rnd.nextLong(pieces.first + 1, 6 * pieces.first)) else UNSET
+                    val got = load(places[i], length, if (bounded && rnd.nextInt(3) == 0) Long.MAX_VALUE else rnd.nextLong(1, 8 * KB))
                     places[i] = when (rnd.nextInt(20)) {
                         0 -> maxOf(0L, got - rnd.nextLong(0, 20 * KB)) // back a little (a seek within the track)
                         1 -> got + rnd.nextLong(skip, 4 * skip) // further than a kept place reaches
