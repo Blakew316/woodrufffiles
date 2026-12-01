@@ -110,7 +110,7 @@ internal object Sidecars {
      * (nor a number, as in "Heat.en.2.srt"): a title's own words ("Ice Age 2") never pass for a language.
      */
     fun describe(words: List<String>): SidecarName {
-        val parts = words.flatMap { it.split(WORD_BREAKS) }.map { it.trim().replace(NUMBERED, "") }.filter { it.isNotEmpty() }
+        val parts = words.map(::withRegion).flatMap { it.split(WORD_BREAKS) }.map { it.trim().replace(NUMBERED, "") }.filter { it.isNotEmpty() }
         var forced = false
         var sdh = false
         var language: String? = null
@@ -129,6 +129,57 @@ internal object Sidecars {
         if (hindi) { if (language != null) sdh = true else language = "hi" }
         return SidecarName(language, forced, sdh)
     }
+
+    /**
+     * A language named with its region or script in brackets after it, as subtitle sites and many
+     * downloads name them ("English (US)", "Portuguese (Brazil)", "Chinese (Simplified)", "Spanish
+     * (Latin America)"), as one tag ("en-US", "pt-BR", "zh-Hans", "es-419"). Read from the end, the
+     * bracketed word was taken for a title's own and the name said no language at all: each was
+     * "Subtitles" in the menu, Chinese Simplified and Traditional alike. Anything else in brackets
+     * ("English (SDH)") is left as it is.
+     */
+    private fun withRegion(part: String): String {
+        val m = BRACKETED.matchEntire(part) ?: return part
+        val (before, inside) = m.destructured
+        val qualifier = regionOrScript(inside) ?: return part
+        val words = before.split(WORD_BREAKS).filter { it.isNotEmpty() }
+        val language = words.lastOrNull()?.replace(NUMBERED, "")?.let(::languageTag)?.takeIf { '-' !in it } ?: return part
+        return (words.dropLast(1) + "$language-$qualifier").joinToString(" ")
+    }
+
+    /** A region ("US", "Brazil", "Latin America") or a script ("Simplified") as a tag spells it; null when it's neither. */
+    private fun regionOrScript(word: String): String? {
+        val w = unaccented(word.trim().lowercase(Locale.ROOT))
+        return when {
+            // What a subtitle says of itself ("CC", "SDH"), and release words that are also countries' codes.
+            w in FORCED || w in SDH || w in IGNORED || w == "hi" || w in NOT_REGIONS -> null
+            w.length == 2 && w.uppercase(Locale.ROOT) in COUNTRIES -> w.uppercase(Locale.ROOT)
+            w.length == 3 && w.all { it.isDigit() } -> w
+            else -> SCRIPTS_AND_REGIONS[w] ?: COUNTRY_NAMES[w]
+        }
+    }
+
+    /** A dot-separated part that ends in a word in brackets: "English (US)", "2_Chinese [Simplified]". */
+    private val BRACKETED = Regex("""^(.*?)\s*[(\[]\s*([^()\[\]]+?)\s*[)\]]\s*$""")
+
+    private val COUNTRIES: Set<String> by lazy { Locale.getISOCountries().toHashSet() }
+
+    /** Two-letter countries' codes that are mostly something else in file names: TV, audio description, SD. */
+    private val NOT_REGIONS = setOf("tv", "ad", "sd")
+
+    /** Countries by name in English, without accents ("brazil", "mexico", "united states"). */
+    private val COUNTRY_NAMES: Map<String, String> by lazy {
+        val out = HashMap<String, String>()
+        for (code in Locale.getISOCountries()) out.putIfAbsent(unaccented(Locale("", code).getDisplayCountry(Locale.ENGLISH).lowercase(Locale.ROOT)), code)
+        out
+    }
+
+    /** Scripts, and the regions subtitle files name that aren't a country's English name. */
+    private val SCRIPTS_AND_REGIONS = mapOf(
+        "simplified" to "Hans", "traditional" to "Hant", "hans" to "Hans", "hant" to "Hant",
+        "latin america" to "419", "latinoamerica" to "419", "latam" to "419", "latin american" to "419",
+        "brasil" to "BR", "usa" to "US", "uk" to "GB", "mexico" to "MX", "espana" to "ES",
+    )
 
     /**
      * A word as a language tag: an ISO 639 code (two letters, or three in either of ISO 639-2's

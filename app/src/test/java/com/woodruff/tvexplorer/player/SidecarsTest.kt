@@ -47,6 +47,24 @@ class SidecarsTest {
         assertEquals("en-US", Sidecars.languageTag("en-us"))
     }
 
+    @Test fun aRegionOrScriptInBracketsAfterTheLanguageStaysWithIt() {
+        // As subtitle sites name them: they read as no language at all ("Subtitles" in the menu, twice for Chinese).
+        assertEquals(SidecarName("en-US"), Sidecars.describe(listOf("English (US)")))
+        assertEquals(SidecarName("pt-BR"), Sidecars.describe(listOf("portuguese (brazil)")))
+        assertEquals(SidecarName("zh-Hans"), Sidecars.describe(listOf("Chinese (Simplified)")))
+        assertEquals(SidecarName("zh-Hant"), Sidecars.describe(listOf("Chinese [Traditional]")))
+        assertEquals(SidecarName("es-419"), Sidecars.describe(listOf("Spanish (Latin America)")))
+        assertEquals(SidecarName("en-GB", sdh = true), Sidecars.describe(listOf("English (UK)", "sdh")))
+        // From a film's Subs folder, numbered, and paired beside the film.
+        assertEquals(SidecarName("en-US"), Sidecars.inVideosFolder("Show.S01E01.1080p.mkv", "2_English (US).srt"))
+        assertEquals(SidecarName("zh-Hans"), Sidecars.inVideosFolder("Show.S01E01.1080p.mkv", "27_Chinese (Simplified).srt"))
+        assertEquals(SidecarName("pt-BR"), Sidecars.pairNames(listOf("Film.mkv"), listOf("Film.Portuguese (Brazil).srt"), ownFolder = false).single().single().name)
+        // What a subtitle says of itself in brackets is still that, and a title's words in brackets aren't a language.
+        assertEquals(SidecarName("en", sdh = true), Sidecars.describe(listOf("English (CC)")))
+        assertEquals(SidecarName("en", forced = true), Sidecars.describe(listOf("English (Forced)")))
+        assertEquals(SidecarName(), Sidecars.describe(listOf("Heat (Brazil)")))
+    }
+
     @Test fun releaseWordsAndNoLanguageAreNotLanguages() {
         for (word in listOf("und", "1080p", "x264", "BluRay", "WEB", "TS", "II", "DV", "SD", "", "xx", "zzz", "en-x264")) {
             assertNull(word, Sidecars.languageTag(word))
