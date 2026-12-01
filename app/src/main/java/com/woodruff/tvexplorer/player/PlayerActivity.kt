@@ -2157,6 +2157,8 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
         return com.woodruff.tvexplorer.update.Restore.film(
             keys, titles, p?.currentMediaItemIndex ?: savedIndex ?: 0, p?.currentPosition ?: savedPosition ?: 0L,
             playing = p != null && (p.playWhenReady || heldForRate || noisyPause != null || upNextPanel.shown),
+            // Following a Watch together's leader: the film put back follows it too.
+            follows = follows,
         )
     }
 

@@ -87,7 +87,9 @@ object Restore {
     /**
      * A film (or song) in Woodruff's player: its queue, the one playing and where. It comes back
      * paused there. [playing]: it was playing a moment ago (never saved: only for whether it's in
-     * use). [under]: the screen it was started from, for Back.
+     * use). [under]: the screen it was started from, for Back. [follows]: the player followed a
+     * Watch together's leader, and the one put back does too (only a player started for one follows,
+     * and one put back after an update wasn't, so it stopped following).
      */
     data class Film(
         val keys: List<String>,
@@ -96,6 +98,7 @@ object Restore {
         val positionMs: Long,
         val playing: Boolean = false,
         val under: App? = null,
+        val follows: Boolean = false,
     ) : Route
 
     /** A photo in the photo viewer, among [paths], with its slideshow running or not. */
@@ -114,10 +117,11 @@ object Restore {
 
     /**
      * The player's [keys] and [titles] with [index] the one playing: kept to [QUEUE_KEPT] around it,
-     * so the saved route stays small however long the folder it filled the queue from.
+     * so the saved route stays small however long the folder it filled the queue from. [follows]: it
+     * follows a Watch together's leader.
      */
-    fun film(keys: List<String>, titles: List<String>, index: Int, positionMs: Long, playing: Boolean): Film? =
-        kept(keys, titles, index)?.let { (k, t, i) -> Film(k, t, i, positionMs.coerceAtLeast(0), playing) }
+    fun film(keys: List<String>, titles: List<String>, index: Int, positionMs: Long, playing: Boolean, follows: Boolean = false): Film? =
+        kept(keys, titles, index)?.let { (k, t, i) -> Film(k, t, i, positionMs.coerceAtLeast(0), playing, follows = follows) }
 
     /** The photo viewer's [paths] (and their [titles]) with [index] the one on screen. */
     fun photo(paths: List<String>, titles: List<String>, index: Int, slideshow: Boolean): Photo? =
@@ -192,7 +196,7 @@ object Restore {
             route.say?.let { put("say", it) }
         }
         is Film -> JSONObject().put("kind", "film").put("keys", JSONArray(route.keys)).put("titles", JSONArray(route.titles))
-            .put("index", route.index).put("position", route.positionMs).under(route.under)
+            .put("index", route.index).put("position", route.positionMs).apply { if (route.follows) put("follows", true) }.under(route.under)
         is Photo -> JSONObject().put("kind", "photo").put("paths", JSONArray(route.paths)).put("titles", JSONArray(route.titles))
             .put("index", route.index).put("slideshow", route.slideshow).under(route.under)
         is Slideshow -> JSONObject().put("kind", "slideshow").put("memories", route.memories).under(route.under)
@@ -211,7 +215,7 @@ object Restore {
             say = o.optString("say").ifEmpty { null },
         )
         "film" -> strings(o.optJSONArray("keys")).takeIf { it.isNotEmpty() }?.let { keys ->
-            Film(keys, strings(o.optJSONArray("titles")), o.optInt("index").coerceIn(0, keys.size - 1), o.optLong("position").coerceAtLeast(0), under = underOf(o))
+            Film(keys, strings(o.optJSONArray("titles")), o.optInt("index").coerceIn(0, keys.size - 1), o.optLong("position").coerceAtLeast(0), under = underOf(o), follows = o.optBoolean("follows"))
         }
         "photo" -> strings(o.optJSONArray("paths")).takeIf { it.isNotEmpty() }?.let { paths ->
             Photo(paths, strings(o.optJSONArray("titles")), o.optInt("index").coerceIn(0, paths.size - 1), o.optBoolean("slideshow"), underOf(o))
@@ -300,7 +304,7 @@ object Restore {
         }
         val top = when (route) {
             is App -> null
-            is Film -> PlayerActivity.intent(c, route.keys, route.titles, route.keys[route.index], route.positionMs).putExtra(EXTRA_PAUSED, true)
+            is Film -> PlayerActivity.intent(c, route.keys, route.titles, route.keys[route.index], route.positionMs, follows = route.follows).putExtra(EXTRA_PAUSED, true)
             is Photo -> ImageViewerActivity.intent(c, route.paths, route.paths[route.index], route.titles).putExtra(EXTRA_SLIDESHOW, route.slideshow)
             is Slideshow -> SlideshowActivity.intent(c, route.memories)
         }

@@ -22,6 +22,7 @@ import com.woodruff.tvexplorer.update.Restore.Photo
 import com.woodruff.tvexplorer.update.Restore.Slideshow
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -49,6 +50,7 @@ class RestoreTest {
             App(Screen.HOME, say = Restore.VIDEO_GONE),
             Film(listOf("drive:a", "drive:b", "/mnt/usb/Home Movies/Beach.mp4"), listOf("A", "B", "Beach"), 1, 3_725_000, under = streaming),
             Film(listOf("drive:solo"), listOf(""), 0, 0),
+            Film(listOf("drive:e1", "drive:e2"), listOf("E1", "E2"), 1, 30_000, under = streaming, follows = true),
             Photo(listOf("/p/1.jpg", "drive:2"), listOf("One", "Two"), 1, slideshow = true, under = App(Screen.BROWSER, folder = "/p")),
             Slideshow(memories = true, under = App(Screen.HOME)),
             Slideshow(memories = false),
@@ -59,6 +61,21 @@ class RestoreTest {
     @Test fun whetherItWasPlayingIsntSavedItAlwaysComesBackPaused() {
         val playing = Film(listOf("drive:a"), listOf("A"), 0, 10_000, playing = true)
         assertEquals(playing.copy(playing = false), Restore.decode(Restore.encode(playing)))
+    }
+
+    @Test fun aWatchTogetherFollowerComesBackFollowingItsLeader() {
+        // A player started for another TV's Watch together: what the updater saves of it, and the player put back.
+        val follower = Restore.film(listOf("drive:e1", "drive:e2"), listOf("E1", "E2"), 1, 30_000, playing = true, follows = true)!!
+        val back = Restore.decode(Restore.encode(follower)) as Film
+        assertTrue(back.follows)
+        val player = Restore.intents(app, back).single()
+        assertTrue("the player put back follows the leader", player.getBooleanExtra("follows", false))
+        // A film played here by itself (or this TV's own Watch together, which it leads): it doesn't, as before.
+        val own = Restore.film(listOf("drive:e1"), listOf("E1"), 0, 30_000, playing = true)!!
+        assertFalse((Restore.decode(Restore.encode(own)) as Film).follows)
+        assertFalse(Restore.intents(app, own).single().getBooleanExtra("follows", false))
+        // Saved by a version before this one: not following.
+        assertEquals(false, (Restore.decode("""{"v":1,"kind":"film","keys":["drive:a"],"titles":["A"],"index":0,"position":5}""") as Film).follows)
     }
 
     @Test fun anythingElseReadsAsNothing() {

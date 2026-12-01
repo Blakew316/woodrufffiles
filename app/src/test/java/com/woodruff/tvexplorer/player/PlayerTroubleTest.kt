@@ -277,6 +277,22 @@ class PlayerTroubleTest {
         waitFor("on the leader's episode", f) { f.currentMediaItemIndex == 1 }
     }
 
+    @Test fun aFollowerPutBackAfterAnUpdateStillFollowsTheLeader() {
+        val e1 = wav(File(tmp.root, "Backyard Science S01E01.wav"))
+        val e2 = wav(File(tmp.root, "Backyard Science S01E02.wav"))
+        val before = open(e1, e2, at = 60_000, follows = true)
+        ready(before, 60_000)
+        // An update comes: what's on screen is saved before the install, and put back by the new version.
+        val saved = Restore.decode(Restore.encode(before.get().restoreRoute()!!))!!
+        before.close()
+        val after = Robolectric.buildActivity(PlayerActivity::class.java, Restore.intents(app, saved).last()).setup().also(opened::add)
+        val p = ready(after, 60_000)
+        // Back paused at its spot, and still in the Watch together: the leader's next message moves it as before.
+        WatchSync.receive(WatchSync.Update(e2.path, 30_000, playing = false, sentAt = System.currentTimeMillis()))
+        waitFor("on the leader's episode", p) { p.currentMediaItemIndex == 1 }
+        waitFor("at the leader's spot", p) { kotlin.math.abs(p.currentPosition - 30_000) <= 300 }
+    }
+
     @Test fun aWatchTogetherMessageOlderThanOneAppliedIsDropped() {
         val e1 = wav(File(tmp.root, "Backyard Science S01E01.wav"))
         val c = open(e1, at = 60_000, follows = true)
