@@ -96,6 +96,24 @@ class DriveChainStressTest {
         saw(KEPT_READ, TIMER_CLOSED, "Injected")
     }
 
+    @Test fun twoReadersOfOneFilmShareTheTvsCopy() {
+        // The player and the scrub preview read the same film at once, each its own way to Drive, through
+        // the one copy of its start on the TV: each its own bytes right, the copy's too, its size as it is.
+        val seeds = Random(4_404)
+        repeat(SCENARIOS / 6) {
+            val a = Scenario(seeds.nextLong(), cached = true)
+            val b = Scenario(seeds.nextLong(), cached = true, film = Film(a.id, a.size, a.base))
+            val failures: MutableList<Throwable> = Collections.synchronizedList(ArrayList())
+            val readers = listOf(a, b).map { s -> Thread { try { s.run() } catch (t: Throwable) { failures += t } } }
+            readers.forEach { it.start() }
+            readers.forEach { it.join(120_000) }
+            if (readers.any { it.isAlive }) fail("scenarios ${a.seed} and ${b.seed} never finished")
+            failures.firstOrNull()?.let { throw it }
+            a.checkCopy()
+        }
+        saw(KEPT_READ, "Injected")
+    }
+
     private fun saw(vararg what: String) {
         for (w in what) if ((seen[w] ?: 0) == 0) fail("the scenarios never had $w: $seen")
     }
@@ -106,17 +124,20 @@ class DriveChainStressTest {
 
     // ---- A scenario: one film, one player (now and then a new one), many loads ------------------
 
-    private inner class Scenario(val seed: Long, val cached: Boolean, val realTime: Boolean = false) {
+    /** A film two scenarios read at once. */
+    private class Film(val id: String, val size: Long, val base: Int)
+
+    private inner class Scenario(val seed: Long, val cached: Boolean, val realTime: Boolean = false, film: Film? = null) {
         val rnd = Random(seed)
-        val id = "s" + java.lang.Long.toString(seed and Long.MAX_VALUE, 36)
+        val id = film?.id ?: ("s" + java.lang.Long.toString(seed and Long.MAX_VALUE, 36))
         val uri: Uri = Uri.parse(DriveApi.mediaUrl(id))
         val key = "drive:$id"
         val size: Long = when (rnd.nextInt(10)) {
             0 -> rnd.nextLong(1, 64 * KB) // a clip: smaller than one window
             1, 2 -> rnd.nextLong(64 * KB, 512 * KB) // under the size whose start is kept
             else -> rnd.nextLong(512 * KB, 1_536 * KB)
-        }
-        val base = rnd.nextInt(bytes.size - size.toInt() + 1)
+        }.let { film?.size ?: it }
+        val base = rnd.nextInt(bytes.size - size.toInt() + 1).let { film?.base ?: it }
         val saysSize = cached || rnd.nextInt(4) != 0
         val faults = Faults(rnd, saysSize)
         val drive = Drive(this)
