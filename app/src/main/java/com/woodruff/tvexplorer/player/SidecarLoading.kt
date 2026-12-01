@@ -26,14 +26,19 @@ import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 
 /**
  * Subtitle files read safely. Media3 reads a film's subtitle files alongside the film, and by itself
  * a subtitle file it can't read (deleted from Drive since it was found, a dropped connection, a file
  * that isn't really WebVTT) fails the whole film. Here such a file only leaves the film without
- * those subtitles, after a few more tries when the trouble may pass (a dropped connection, Drive
- * busy). And subtitle files saved in Windows' Western encoding (as many .srt files are) keep their
- * accents: Media3 reads only UTF-8 or UTF-16, which turned "Español" into "Espa�ol".
+ * those subtitles; when the trouble may pass (a dropped connection, Drive busy) it's tried once more
+ * at once, then let go of and read again by itself off the film's loading ([ReadAgain]), and shown
+ * once it reads ([ShowAgain]). And subtitle files saved in Windows' Western encoding (as many .srt
+ * files are) keep their accents: Media3 reads only UTF-8 or UTF-16, which turned "Español" into "Espa�ol".
  */
 @OptIn(UnstableApi::class)
 internal object SidecarLoading {
@@ -52,16 +57,223 @@ internal object SidecarLoading {
 
     /**
      * [upstream], with subtitle files ([mark]) that can't be read coming back empty instead of failing,
-     * once [RETRY_PAUSES_MS] more tries haven't helped where they might ([worthTryingAgain]). [pause]
+     * once [RETRY_PAUSES_MS] more tries haven't helped where they might ([worthTryingAgain]); with [again],
+     * such a file is let go of by the player instead, and read again later by itself ([ReadAgain]). [pause]
      * waits between tries (false: the film is closing, so stop). A subtitle file read in full is kept in
-     * memory for as long as this factory (the player's) is in use ([KeptSidecars]): Media3 reads each
-     * one again from its start at every rewind past what it still holds (more than 12 s, to before the
-     * first line, past the last) and at every try again after a stall, which was a request to Drive
-     * for each of a film's subtitle files every time.
+     * memory for as long as this factory (the player's) is in use ([KeptSidecars]): Media3 reads each one
+     * again from its start at every rewind past what it still holds (more than 12 s, to before the first
+     * line, past the last) and at every try again after a stall, which was a request to Drive for each of
+     * a film's subtitle files every time.
      */
-    fun dataSourceFactory(upstream: DataSource.Factory, pause: (Long) -> Boolean = ::sleep): DataSource.Factory {
+    fun dataSourceFactory(upstream: DataSource.Factory, again: ReadAgain? = null, pause: (Long) -> Boolean = ::sleep): DataSource.Factory {
         val kept = KeptSidecars()
-        return DataSource.Factory { SafeSidecarSource(upstream.createDataSource(), pause, kept) }
+        again?.use(upstream, kept)
+        return DataSource.Factory { SafeSidecarSource(upstream.createDataSource(), pause, kept, again) }
+    }
+
+    /**
+     * Subtitle files that still fail after their one short try at a film's start (Google busy, the network
+     * blinking: [worthTryingAgain]), read again by themselves, so they show once they read.
+     *
+     * A subtitle file that read as empty stays empty for the whole film, even after a seek: Media3 keeps
+     * what it made of a subtitle file it read to its end, and only one whose reading was let go of part-way
+     * is read afresh. And it loads a film no further than a shown subtitle file still loading has got, so
+     * no try may wait there. So the player is told such a file is [away] (it lets go of its track, which
+     * ends that reading without taking it as finished, and stops holding the film back: [ShowAgain]), and
+     * it's read here, [waits] apart, on a thread of its own, never on the film's loading. Once it has read
+     * in full it's kept ([KeptSidecars]) and the player is told it's [back]: it takes its track again, and
+     * Media3 reads it from memory at once. [away] and [back] are told on the loading thread and this one.
+     * Not read again once it's gone (Drive says so, the file isn't there). One per player
+     * ([dataSourceFactory]), [stop]ped with it.
+     */
+    class ReadAgain(
+        private val away: (Uri) -> Unit,
+        private val back: (Uri) -> Unit,
+        private val waits: LongArray = AGAIN_AFTER_MS,
+    ) {
+        private val timer = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "subtitles-again").apply { isDaemon = true } }
+        @Volatile private var upstream: DataSource.Factory? = null
+        @Volatile private var kept: KeptSidecars? = null
+        /** The files being read again, by address. */
+        private val reading: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+        /** Reads through [upstream] and keeps what it read in [kept]: the player's ([dataSourceFactory]). */
+        internal fun use(upstream: DataSource.Factory, kept: KeptSidecars) {
+            this.upstream = upstream
+            this.kept = kept
+        }
+
+        /** The subtitle file at [uri] still fails, in a way that may pass: let go of for now, and read again in a while. Any thread. */
+        fun failed(uri: Uri) {
+            away(uri)
+            if (reading.add(uri.toString())) later(uri, 0)
+        }
+
+        private fun later(uri: Uri, attempt: Int) {
+            if (attempt >= waits.size) {
+                reading.remove(uri.toString())
+                Log.w(TAG, "Couldn't read a subtitle file after ${waits.size} more tries")
+                return
+            }
+            try {
+                timer.schedule({ read(uri, attempt) }, waits[attempt], TimeUnit.MILLISECONDS)
+            } catch (e: RejectedExecutionException) {
+                reading.remove(uri.toString()) // stopped: the player has gone
+            }
+        }
+
+        private fun read(uri: Uri, attempt: Int) {
+            val keep = kept ?: return
+            val whole = if (keep.get(uri) != null) null else try {
+                whole(uri, keep)
+            } catch (e: IOException) {
+                if (worthTryingAgain(e)) later(uri, attempt + 1)
+                else { reading.remove(uri.toString()); Log.w(TAG, "Couldn't read a subtitle file: ${e.javaClass.simpleName}") }
+                return
+            }
+            reading.remove(uri.toString())
+            // One too big to keep (never a real subtitle file) is read by the player from where it is.
+            whole?.let { keep.put(uri, it) }
+            Log.i(TAG, "Read a subtitle file in full after trouble")
+            back(uri)
+        }
+
+        /** The whole file at [uri]; null when it's too big for [keep]. */
+        private fun whole(uri: Uri, keep: KeptSidecars): ByteArray? {
+            val source = checkNotNull(upstream).createDataSource()
+            try {
+                source.open(DataSpec(uri))
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val n = source.read(buffer, 0, buffer.size)
+                    if (n == C.RESULT_END_OF_INPUT) return out.toByteArray()
+                    out.write(buffer, 0, n)
+                    if (!keep.fits(out.size())) return null
+                }
+            } finally {
+                runCatching { source.close() }
+            }
+        }
+
+        /** The player has gone: no more tries, and one under way is let go of. */
+        fun stop() {
+            timer.shutdownNow()
+        }
+    }
+
+    /**
+     * How long after a subtitle file was let go of it's read again ([ReadAgain]), each after the last try:
+     * a few seconds first (most trouble at a film's start is over by then), then less and less often, for
+     * about ten minutes.
+     */
+    val AGAIN_AFTER_MS = longArrayOf(3_000, 10_000, 30_000, 60_000, 60_000, 60_000, 60_000, 60_000, 60_000, 60_000)
+
+    /**
+     * How long a subtitle file that still fails waits for the player to let go of its track ([ReadAgain])
+     * before it reads as empty after all: the player does at once when it shows (as soon as the film's
+     * tracks are known), and Media3 lets go of one that doesn't by itself. Only a player that doesn't
+     * listen waits this long; meanwhile the film loads no further than it already has.
+     */
+    const val AWAY_WAIT_MS = 10_000L
+
+    /**
+     * The player's side of [ReadAgain]: the track of a subtitle file that's [away] is let go of while it
+     * shows (the subtitles off, which they were in effect: nothing could show), and taken again once the
+     * file is [back], which Media3 then reads from memory, at once, and shows. Nothing else is touched (a
+     * seek, every renderer feels: a hitch in the picture and the sound, and it wouldn't have read it again
+     * anyway). Track settings are set through [apply]: the player's own, not the viewer's. Main thread.
+     */
+    class ShowAgain {
+        /** Files said to be away and not yet let go of (the film's tracks not known yet), by address. */
+        private val pending = LinkedHashSet<String>()
+        /** The file let go of, by address; null when none is. */
+        private var file: String? = null
+        /** The track settings to go back to. */
+        private var back: androidx.media3.common.TrackSelectionParameters? = null
+        /** They, with the subtitles let go of, as they were set. */
+        private var without: androidx.media3.common.TrackSelectionParameters? = null
+        /** The film they were let go of in. */
+        private var item: String? = null
+
+        /** The file at [uri] still fails: its track is let go of if it shows in [p], now or once the film's tracks are known ([tracks]). */
+        fun away(p: androidx.media3.common.Player, uri: Uri, apply: (androidx.media3.common.TrackSelectionParameters) -> Unit) {
+            pending += uri.toString()
+            letGo(p, p.currentTracks, apply)
+        }
+
+        /** [p]'s tracks changed: a file said to be away that shows now is let go of. */
+        fun tracks(p: androidx.media3.common.Player, tracks: androidx.media3.common.Tracks, apply: (androidx.media3.common.TrackSelectionParameters) -> Unit) {
+            letGo(p, tracks, apply)
+        }
+
+        private fun letGo(p: androidx.media3.common.Player, tracks: androidx.media3.common.Tracks, apply: (androidx.media3.common.TrackSelectionParameters) -> Unit) {
+            if (pending.isEmpty()) return
+            // Listed but not showing: Media3 let go of its reading itself, and reads it afresh if it's chosen.
+            pending.removeAll { listed(tracks, Uri.parse(it)) && !shows(tracks, Uri.parse(it)) }
+            val showing = pending.firstOrNull { shows(tracks, Uri.parse(it)) } ?: return
+            pending -= showing
+            if (holding(p)) return
+            val params = p.trackSelectionParameters
+            val off = params.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build()
+            file = showing
+            back = params
+            without = off
+            item = p.currentMediaItem?.mediaId
+            apply(off)
+        }
+
+        /**
+         * The file at [uri] read in full: its track taken again in [p] if it's the one let go of, unless the
+         * settings changed meanwhile (the viewer chose other subtitles, the next episode began).
+         */
+        fun back(p: androidx.media3.common.Player, uri: Uri, apply: (androidx.media3.common.TrackSelectionParameters) -> Unit) {
+            pending -= uri.toString()
+            if (file != uri.toString()) return
+            val params = back ?: return
+            val held = holding(p)
+            letGoOfNothing()
+            if (held) apply(params)
+        }
+
+        /** Whether [p]'s subtitles are let go of here now (as they were set, in the same film): nothing else is to put them back meanwhile. */
+        fun holding(p: androidx.media3.common.Player): Boolean =
+            back != null && p.trackSelectionParameters == without && p.currentMediaItem?.mediaId == item
+
+        /** [params], or as they were before the subtitles were let go of here: what to keep for the player made again (a look at the doorbell). */
+        fun kept(params: androidx.media3.common.TrackSelectionParameters): androidx.media3.common.TrackSelectionParameters =
+            back?.takeIf { params == without } ?: params
+
+        private fun letGoOfNothing() {
+            file = null
+            back = null
+            without = null
+            item = null
+        }
+
+        /** A new player, or none. */
+        fun reset() {
+            pending.clear()
+            letGoOfNothing()
+        }
+    }
+
+    /** Whether [tracks] list the subtitle file at [uri] (a [mark]ed address), showing or not ([shows]). */
+    private fun listed(tracks: androidx.media3.common.Tracks, uri: Uri): Boolean = textTracks(tracks, uri).any()
+
+    /**
+     * Whether the subtitle track showing in [tracks] is the file at [uri] (a [mark]ed address): each file
+     * beside a film is named by its address ([Sidecars.configuration]), which Media3 puts after its own
+     * number for the film's part it comes from ("1:…").
+     */
+    fun shows(tracks: androidx.media3.common.Tracks, uri: Uri): Boolean = textTracks(tracks, uri).any { (g, i) -> g.isTrackSelected(i) }
+
+    /** The subtitle tracks in [tracks] that are the file at [uri]: each as its group and its place there. */
+    private fun textTracks(tracks: androidx.media3.common.Tracks, uri: Uri): Sequence<Pair<androidx.media3.common.Tracks.Group, Int>> {
+        val address = uri.toString()
+        return tracks.groups.asSequence().filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g ->
+            (0 until g.length).asSequence().filter { i -> g.getTrackFormat(i).id.let { it == address || it?.endsWith(":$address") == true } }.map { g to it }
+        }
     }
 
     /**
@@ -101,8 +313,9 @@ internal object SidecarLoading {
      * film waits for it. Media3 loads a film no further than its shown subtitle file has got while that
      * file is still loading, so the film's own buffering stood still through every pause, and its start
      * waited 7 s and more (1, 2 and 4 s, and each try's own wait) on a subtitle file Drive was slow with.
-     * A file still failing after it reads as empty for now, and is asked for afresh at the next seek or
-     * try again (an empty one isn't kept).
+     * A file still failing after it is let go of by the player and read again by itself, off the film's
+     * loading ([ReadAgain]); without that, it reads as empty for the rest of the film (Media3 keeps what it
+     * made of it: a seek doesn't read it again).
      */
     val RETRY_PAUSES_MS = longArrayOf(250)
 
@@ -200,10 +413,16 @@ internal object SidecarLoading {
      * reads as empty, and one cut short mid-read ends where it was cut, unless trying again may help
      * ([worthTryingAgain]): then it's tried again ([RETRY_PAUSES_MS]), from where it got to. A first
      * try that fails opens as a file of unknown length, and the try comes as it's read, on its own
-     * loading thread (the film's loading waits for it all the same: see [RETRY_PAUSES_MS]). One read in
+     * loading thread (the film's loading waits for it all the same: see [RETRY_PAUSES_MS]); one still
+     * failing after them goes to [again], and waits for the player to let go of it ([letGo]). One read in
      * full is kept ([kept]) and read from memory from then on. Everything else passes straight through.
      */
-    private class SafeSidecarSource(private val inner: DataSource, private val pause: (Long) -> Boolean, private val kept: KeptSidecars) : DataSource {
+    private class SafeSidecarSource(
+        private val inner: DataSource,
+        private val pause: (Long) -> Boolean,
+        private val kept: KeptSidecars,
+        private val again: ReadAgain?,
+    ) : DataSource {
         private var sidecar = false
         private var empty = false
         /** Not open: the last try failed, and the next is due as it's read ([reconnect]). */
@@ -231,6 +450,7 @@ internal object SidecarLoading {
         override fun open(dataSpec: DataSpec): Long {
             spec = dataSpec
             sidecar = isMarked(dataSpec.uri)
+            letGo = false
             empty = false
             pending = false
             done = 0
@@ -261,6 +481,25 @@ internal object SidecarLoading {
         }
 
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            val n = readOrEnd(buffer, offset, length)
+            // Still failing (it may pass): the player lets go of it, and this reading ends without taking it as
+            // the whole file (Media3 would never read it again); else it reads as empty, as with no player.
+            if (n == C.RESULT_END_OF_INPUT && letGo) {
+                letGo = false
+                spec?.uri?.let { uri -> again?.failed(uri) }
+                if (!pause(AWAY_WAIT_MS)) throw InterruptedIOException("Let go of until it reads")
+            }
+            return n
+        }
+
+        /** Whether this file still failed in a way that may pass, after its tries: the player is to let go of it. */
+        private var letGo = false
+
+        private fun letGo() {
+            if (again != null) letGo = true
+        }
+
+        private fun readOrEnd(buffer: ByteArray, offset: Int, length: Int): Int {
             memory?.let { whole ->
                 if (memoryAt >= memoryEnd) return C.RESULT_END_OF_INPUT
                 val n = minOf(length, memoryEnd - memoryAt)
@@ -283,10 +522,12 @@ internal object SidecarLoading {
                     return n
                 } catch (e: IOException) {
                     runCatching { inner.close() }
-                    if (!worthTryingAgain(e) || tries >= RETRY_PAUSES_MS.size) {
+                    val passing = worthTryingAgain(e)
+                    if (!passing || tries >= RETRY_PAUSES_MS.size) {
                         Log.w(TAG, "A subtitle file was cut short: ${e.javaClass.simpleName}")
                         empty = true
                         collected = null // cut short: not the whole file
+                        if (passing) letGo()
                         return C.RESULT_END_OF_INPUT
                     }
                     Log.w(TAG, "A subtitle file was cut short, trying again: ${e.javaClass.simpleName}")
@@ -324,8 +565,10 @@ internal object SidecarLoading {
          */
         private fun reconnect(): Boolean {
             val at = spec
+            // Whether the trouble may still pass (not the film closing, nor the file gone): read again later.
+            var passing = true
             while (at != null && tries < RETRY_PAUSES_MS.size) {
-                if (!pause(RETRY_PAUSES_MS[tries++])) break
+                if (!pause(RETRY_PAUSES_MS[tries++])) { passing = false; break }
                 try {
                     val length = inner.open(if (done > 0) at.subrange(done) else at)
                     // The first answer that came says how long the whole file is.
@@ -334,13 +577,14 @@ internal object SidecarLoading {
                     return true
                 } catch (e: IOException) {
                     runCatching { inner.close() }
-                    if (!worthTryingAgain(e)) break
+                    if (!worthTryingAgain(e)) { passing = false; break }
                 }
             }
             Log.w(TAG, "Couldn't read a subtitle file: it stays empty for this start")
             pending = false
             empty = true
             collected = null
+            if (passing) letGo()
             return false
         }
 
@@ -355,6 +599,7 @@ internal object SidecarLoading {
                 if (memory == null) { if (sidecar) runCatching { inner.close() } else inner.close() }
             } finally {
                 spec = null
+                letGo = false
                 empty = false
                 pending = false
                 sidecar = false

@@ -27,11 +27,13 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 
 /**
  * Subtitle files read safely: one that can't be read or doesn't parse never stops the film, one that
- * fails for a moment is tried again (from where it got to, without the film waiting), and one saved
- * in Windows' Western encoding keeps its accents.
+ * fails for a moment is tried again (from where it got to, without the film waiting; later by itself,
+ * off the film's loading), and one saved in Windows' Western encoding keeps its accents.
  */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34])
@@ -130,6 +132,106 @@ class SidecarLoadingTest {
         // Media3 loads the film no further than a shown subtitle file still loading has got: every pause
         // between tries held the film's own loading still, and its start waited 7 s (1, 2 and 4 s) on them.
         assertTrue(SidecarLoading.RETRY_PAUSES_MS.sum() < START_BUFFER_MS)
+    }
+
+    @Test fun aSidecarStillFailingAfterItsTryIsLetGoOfAndReadAgainLaterOffTheFilmsLoading() {
+        // Google busy a little longer than the one more try at once: the first two requests fail.
+        val file = Flaky(srt.toByteArray(), failOpens = 2, failure = refused(503))
+        val away = LinkedBlockingQueue<Uri>()
+        val back = LinkedBlockingQueue<Uri>()
+        val again = SidecarLoading.ReadAgain(away = { away += it }, back = { back += it }, waits = longArrayOf(50))
+        try {
+            // The player lets go of it as it's told (Media3 then interrupts the reading): that wait ends at once here.
+            val factory = SidecarLoading.dataSourceFactory({ file }, again) { pauses += it; it != SidecarLoading.AWAY_WAIT_MS }
+            val source = factory.createDataSource()
+            assertEquals(C.LENGTH_UNSET.toLong(), source.open(driveSrt))
+            // After the one short pause, the player is told to let go of it, and the reading ends unfinished: Media3
+            // keeps what it made of a file read to its end, and would never read this one again.
+            assertTrue(runCatching { source.read(ByteArray(10), 0, 10) }.exceptionOrNull() is InterruptedIOException)
+            source.close()
+            assertEquals(SidecarLoading.RETRY_PAUSES_MS.toList() + SidecarLoading.AWAY_WAIT_MS, pauses)
+            assertEquals(driveSrt.uri, away.poll(1, TimeUnit.SECONDS))
+            // Read again by itself, in full, and the player told it's back.
+            assertEquals(driveSrt.uri, back.poll(5, TimeUnit.SECONDS))
+            // Read from memory as its track is taken again: Drive isn't asked again.
+            val shown = factory.createDataSource()
+            assertEquals(srt.toByteArray().size.toLong(), shown.open(driveSrt))
+            assertEquals(srt, String(readAll(shown)))
+            shown.close()
+            assertEquals("read once, in full", listOf(0L), file.positions)
+        } finally {
+            again.stop()
+        }
+    }
+
+    @Test fun aSidecarNoPlayerLetsGoOfReadsAsEmptyAfterAWhile() {
+        val failing = Failing(onOpen = refused(503))
+        val again = SidecarLoading.ReadAgain(away = {}, back = {}, waits = longArrayOf(60_000))
+        try {
+            val source = SidecarLoading.dataSourceFactory({ failing }, again) { pauses += it; true }.createDataSource()
+            source.open(driveSrt)
+            assertEquals(C.RESULT_END_OF_INPUT, source.read(ByteArray(10), 0, 10))
+            assertEquals(C.RESULT_END_OF_INPUT, source.read(ByteArray(10), 0, 10))
+            source.close()
+            assertEquals(SidecarLoading.RETRY_PAUSES_MS.toList() + SidecarLoading.AWAY_WAIT_MS, pauses)
+        } finally {
+            again.stop()
+        }
+    }
+
+    @Test fun aSidecarThatKeepsFailingIsReadAgainAFewTimesThenLeftAsItIs() {
+        val failing = Failing(onOpen = refused(503))
+        val away = LinkedBlockingQueue<Uri>()
+        val back = LinkedBlockingQueue<Uri>()
+        val again = SidecarLoading.ReadAgain(away = { away += it }, back = { back += it }, waits = longArrayOf(10, 10, 10))
+        try {
+            val source = SidecarLoading.dataSourceFactory({ failing }, again) { true }.createDataSource()
+            source.open(driveSrt)
+            assertEquals(C.RESULT_END_OF_INPUT, source.read(ByteArray(10), 0, 10))
+            source.close()
+            // Its own two, and one for each wait.
+            val deadline = System.currentTimeMillis() + 5_000
+            while (failing.opens < 5 && System.currentTimeMillis() < deadline) Thread.sleep(10)
+            assertNull(back.poll(200, TimeUnit.MILLISECONDS))
+            assertEquals(5, failing.opens)
+            assertEquals(listOf(driveSrt.uri), away.toList())
+        } finally {
+            again.stop()
+        }
+    }
+
+    @Test fun aSidecarThatsGoneOrAFilmClosingIsntLetGoOfOrReadAgain() {
+        for ((what, file, carryOn) in listOf(
+            Triple("gone", Failing(onOpen = refused(404)), true),
+            Triple("the film closing", Failing(onOpen = IOException("reset")), false),
+        )) {
+            val away = LinkedBlockingQueue<Uri>()
+            val back = LinkedBlockingQueue<Uri>()
+            val again = SidecarLoading.ReadAgain(away = { away += it }, back = { back += it }, waits = longArrayOf(10))
+            try {
+                val source = SidecarLoading.dataSourceFactory({ file }, again) { carryOn }.createDataSource()
+                source.open(driveSrt)
+                assertEquals(C.RESULT_END_OF_INPUT, source.read(ByteArray(10), 0, 10))
+                source.close()
+                assertNull(what, back.poll(300, TimeUnit.MILLISECONDS))
+                assertNull(what, away.poll())
+                assertEquals(what, 1, file.opens)
+            } finally {
+                again.stop()
+            }
+        }
+    }
+
+    @Test fun thePlayerGoingStopsTheReadsAgain() {
+        val failing = Failing(onOpen = refused(503))
+        val again = SidecarLoading.ReadAgain(away = {}, back = {}, waits = longArrayOf(200))
+        val source = SidecarLoading.dataSourceFactory({ failing }, again) { true }.createDataSource()
+        source.open(driveSrt)
+        source.read(ByteArray(10), 0, 10)
+        source.close()
+        again.stop()
+        Thread.sleep(400)
+        assertEquals(2, failing.opens)
     }
 
     @Test fun aSidecarReadToItsLengthIsKeptWithoutReadingPastItsEnd() {
@@ -325,7 +427,7 @@ class SidecarLoadingTest {
 
     /** A source that fails as it opens ([onOpen]), or with none, after three bytes (and on every read after). */
     private class Failing(private val onOpen: IOException?) : DataSource {
-        var opens = 0
+        @Volatile var opens = 0
         private var reads = 0
         override fun addTransferListener(transferListener: TransferListener) = Unit
         override fun open(dataSpec: DataSpec): Long { opens++; if (onOpen != null) throw onOpen; return C.LENGTH_UNSET.toLong() }

@@ -217,16 +217,20 @@ internal object Sidecars {
      * [sidecar] as Media3 attaches it to the film's media item: its address marked as a sidecar's
      * ([SidecarLoading]: one that can't be read leaves no subtitles, rather than failing the film), its
      * format, language and flags. One whose name gives no language is marked undetermined ("und"), so
-     * choosing it is still remembered for the show ([ShowPrefs]).
+     * choosing it is still remembered for the show ([ShowPrefs]). Named by that address, so its track
+     * says which file it is ([SidecarLoading.shows]).
      */
     @OptIn(UnstableApi::class)
-    fun configuration(sidecar: Sidecar): MediaItem.SubtitleConfiguration =
-        MediaItem.SubtitleConfiguration.Builder(SidecarLoading.mark(Uri.parse(sidecar.uri)))
+    fun configuration(sidecar: Sidecar): MediaItem.SubtitleConfiguration {
+        val uri = SidecarLoading.mark(Uri.parse(sidecar.uri))
+        return MediaItem.SubtitleConfiguration.Builder(uri)
+            .setId(uri.toString())
             .setMimeType(sidecar.mime)
             .setLanguage(sidecar.language ?: C.LANGUAGE_UNDETERMINED)
             .setSelectionFlags(if (sidecar.forced) C.SELECTION_FLAG_FORCED else 0)
             .setRoleFlags(if (sidecar.sdh) C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND else 0)
             .build()
+    }
 
     /**
      * Whether subtitle file [subtitle], found in [video]'s own folder under another name, can be

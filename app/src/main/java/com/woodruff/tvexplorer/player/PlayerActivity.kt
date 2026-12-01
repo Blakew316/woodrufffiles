@@ -1779,6 +1779,13 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
         // A new player: no subtitles switched on by this activity yet, nothing stalled. The refresh
         // rate and the next season are seen to again (the TV may have switched back meanwhile).
         autoSubsOn = false
+        // Subtitle files still failing after a moment's trouble are let go of, read again by themselves, and
+        // shown once they read (its own for each player, as its sources are).
+        showAgain.reset()
+        subtitlesAgain = SidecarLoading.ReadAgain(
+            away = { uri -> countdown.post { subtitleFileAway(uri) } },
+            back = { uri -> countdown.post { subtitleFileBack(uri) } },
+        )
         stalledKey = null
         stall = null
         stalledSince = null
@@ -1934,6 +1941,8 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
 
                 override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
                     if (tracks.isEmpty) return
+                    // A subtitle file still failing that shows now (the film's tracks just known): let go of until it reads.
+                    showAgain.tracks(p, tracks) { setOwnParams(p, it) }
                     // Music runs straight on; only video pauses at the end for the Up next countdown. The
                     // song after this one loads ahead, so there's no gap; the next video waits to be chosen.
                     p.pauseAtEndOfMediaItems = tracks.containsType(androidx.media3.common.C.TRACK_TYPE_VIDEO)
@@ -1944,7 +1953,8 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
                     if (changed.isNotEmpty()) rememberTracks(p, tracks, changed)
                     // Unless they chose the subtitles themselves, those follow the speech, and a show's language
                     // shows its main track.
-                    if (androidx.media3.common.C.TRACK_TYPE_TEXT !in changed) {
+                    // (Not while subtitles are let go of until their file reads: they'd come back unread.)
+                    if (androidx.media3.common.C.TRACK_TYPE_TEXT !in changed && !showAgain.holding(p)) {
                         englishSubtitlesIfForeign(p, tracks)
                         mainSubtitlesOfShow(p, tracks)
                     }
@@ -2116,6 +2126,7 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
         signInJob?.cancel(); signInJob = null
         tokenJob?.cancel(); tokenJob = null
         sidecarJob?.cancel(); sidecarJob = null
+        subtitlesAgain?.stop(); subtitlesAgain = null
         phoneJob?.cancel(); phoneJob = null
         dismissDoorbell(animate = false)
         cancelUpNext(animate = false)
@@ -2130,7 +2141,8 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
             savedPosition = p.currentPosition
             // Waiting for the TV's refresh rate isn't a pause.
             savedPlayWhenReady = p.playWhenReady || heldForRate
-            savedTrackParams = p.trackSelectionParameters
+            // Subtitles let go of until their file reads are kept as they were: the player made again reads it afresh.
+            savedTrackParams = showAgain.kept(p.trackSelectionParameters)
             savedAutoSubsOn = autoSubsOn
             savedSpeed = p.playbackParameters.speed
             savedQueue = (0 until p.mediaItemCount).map { p.getMediaItemAt(it) }.let { items ->
@@ -2261,9 +2273,32 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
      * daily download allowance), and the start of each Drive film (its header and index) is kept on
      * the TV ([FilmStarts]); a Drive film that isn't the one playing waits to be chosen before Google is
      * asked for any of it ([HeldDriveSource]). A subtitle file beside the film that can't be read leaves
-     * the film without it, and one read once is read from memory after that ([SidecarLoading]).
+     * the film without it, and one read once is read from memory after that ([SidecarLoading]); one that
+     * still fails after trouble that may pass is let go of and read again later by itself ([subtitlesAgain]).
      */
-    private fun dataSources(): androidx.media3.datasource.DataSource.Factory = playerSources(this, toDrive(DrivePieces.FILMS), loads)
+    private fun dataSources(): androidx.media3.datasource.DataSource.Factory = playerSources(this, toDrive(DrivePieces.FILMS), loads, subtitlesAgain)
+
+    /** Reads again the subtitle files of this player's films that still fail after trouble that may pass. */
+    private var subtitlesAgain: SidecarLoading.ReadAgain? = null
+
+    /** The subtitles let go of while their file is read again, and taken again once it reads ([subtitlesAgain]). */
+    private val showAgain = SidecarLoading.ShowAgain()
+
+    /**
+     * The subtitle file at [uri] still fails after a moment's trouble ([subtitlesAgain]): its track is let
+     * go of while it shows, so the film's loading doesn't wait on it and it's read afresh once it's back.
+     * Before, it stayed empty for the whole film, a seek or not.
+     */
+    private fun subtitleFileAway(uri: android.net.Uri) {
+        val p = player ?: return
+        showAgain.away(p, uri) { setOwnParams(p, it) }
+    }
+
+    /** The subtitle file at [uri] read in full ([subtitlesAgain]): its track taken again, and it shows, read from memory. */
+    private fun subtitleFileBack(uri: android.net.Uri) {
+        val p = player ?: return
+        showAgain.back(p, uri) { setOwnParams(p, it) }
+    }
 
     /** What this player may load now ([PlayerLoads]): a new one for each player, told what plays as it moves on. */
     private var loads = PlayerLoads()
@@ -2608,18 +2643,20 @@ internal fun showTracks(
 
 /**
  * The player's sources (PlayerActivity's, and the tests' that play films as it does): subtitle files read
- * safely and kept ([SidecarLoading]), Media3's own sources for everything else, and a Drive film through the
- * TV's copy of its start ([starts]: [FilmStarts]'s), held while it isn't the one playing ([HeldDriveSource],
- * [loads]), on its way to Drive ([toDrive]: [filmsToDrive] for the player).
+ * safely and kept ([SidecarLoading]), read again by [again] after trouble that may pass, Media3's own
+ * sources for everything else, and a Drive film through the TV's copy of its start ([starts]:
+ * [FilmStarts]'s), held while it isn't the one playing ([HeldDriveSource], [loads]), on its way to Drive
+ * ([toDrive]: [filmsToDrive] for the player).
  */
 @OptIn(UnstableApi::class)
 internal fun playerSources(
     context: Context,
     toDrive: androidx.media3.datasource.DataSource.Factory,
     loads: PlayerLoads,
+    again: SidecarLoading.ReadAgain? = null,
     starts: (androidx.media3.datasource.DataSource.Factory) -> androidx.media3.datasource.DataSource.Factory = { FilmStarts.dataSourceFactory(context, it) },
 ): androidx.media3.datasource.DataSource.Factory =
-    SidecarLoading.dataSourceFactory(DefaultDataSource.Factory(context, starts(HeldDriveSource.factory(toDrive, loads))))
+    SidecarLoading.dataSourceFactory(DefaultDataSource.Factory(context, starts(HeldDriveSource.factory(toDrive, loads))), again)
 
 /**
  * A film's own way to Google Drive: [client] (PlayerActivity's filmClient), each request carrying the token
