@@ -97,10 +97,14 @@ internal object SidecarLoading {
 
     /**
      * The pauses before each further try at a subtitle file that failed in a way that may pass: a
-     * moment's network trouble at a film's start no longer leaves its subtitles empty for the whole
-     * film. Taken as the file is read, never while it opens, so the film doesn't wait for them.
+     * moment's network trouble at a film's start doesn't leave its subtitles empty. One short one: the
+     * film waits for it. Media3 loads a film no further than its shown subtitle file has got while that
+     * file is still loading, so the film's own buffering stood still through every pause, and its start
+     * waited 7 s and more (1, 2 and 4 s, and each try's own wait) on a subtitle file Drive was slow with.
+     * A file still failing after it reads as empty for now, and is asked for afresh at the next seek or
+     * try again (an empty one isn't kept).
      */
-    val RETRY_PAUSES_MS = longArrayOf(1_000, 2_000, 4_000)
+    val RETRY_PAUSES_MS = longArrayOf(250)
 
     /**
      * Whether trying a subtitle file again may work where [e] failed: a dropped or timed-out
@@ -195,9 +199,9 @@ internal object SidecarLoading {
      * A source that reads subtitle files ([mark]) like any other, except that one it can't open
      * reads as empty, and one cut short mid-read ends where it was cut, unless trying again may help
      * ([worthTryingAgain]): then it's tried again ([RETRY_PAUSES_MS]), from where it got to. A first
-     * try that fails opens as a file of unknown length, so the film starts at once; the tries come as
-     * it's read, on its own loading thread. One read in full is kept ([kept]) and read from memory
-     * from then on. Everything else passes straight through.
+     * try that fails opens as a file of unknown length, and the try comes as it's read, on its own
+     * loading thread (the film's loading waits for it all the same: see [RETRY_PAUSES_MS]). One read in
+     * full is kept ([kept]) and read from memory from then on. Everything else passes straight through.
      */
     private class SafeSidecarSource(private val inner: DataSource, private val pause: (Long) -> Boolean, private val kept: KeptSidecars) : DataSource {
         private var sidecar = false
@@ -215,6 +219,12 @@ internal object SidecarLoading {
         private var memoryEnd = 0
         /** The file as it's read from its first byte, kept once it has all come; null when it won't be. */
         private var collected: ByteArrayOutputStream? = null
+        /**
+         * How long the whole file is, as its answer said; [C.LENGTH_UNSET] while unknown. Media3 reads a
+         * subtitle file of known length to its last byte and no further: it never asks for the end that
+         * [keepWhole] waited for, so none was kept, and every try again asked Drive for each of them.
+         */
+        private var whole = C.LENGTH_UNSET.toLong()
 
         override fun addTransferListener(transferListener: TransferListener) = inner.addTransferListener(transferListener)
 
@@ -227,13 +237,14 @@ internal object SidecarLoading {
             tries = 0
             memory = null
             collected = null
+            whole = C.LENGTH_UNSET.toLong()
             if (!sidecar) return inner.open(dataSpec)
             // Read in full before: from memory, nothing asked of Drive.
             kept.get(dataSpec.uri)?.let { return fromMemory(it, dataSpec) }
             // Read from its start to its end, it's kept as it comes in.
             if (dataSpec.position == 0L && dataSpec.length == C.LENGTH_UNSET.toLong()) collected = ByteArrayOutputStream()
             return try {
-                inner.open(dataSpec)
+                inner.open(dataSpec).also { if (collected != null) whole = it }
             } catch (e: IOException) {
                 runCatching { inner.close() }
                 if (worthTryingAgain(e)) {
@@ -266,6 +277,8 @@ internal object SidecarLoading {
                     if (n > 0) {
                         done += n
                         collect(buffer, offset, n)
+                        // Its last byte: kept now, as Media3 won't read on to its end.
+                        if (whole != C.LENGTH_UNSET.toLong() && done >= whole) keepWhole()
                     } else if (n == C.RESULT_END_OF_INPUT) keepWhole()
                     return n
                 } catch (e: IOException) {
@@ -314,7 +327,9 @@ internal object SidecarLoading {
             while (at != null && tries < RETRY_PAUSES_MS.size) {
                 if (!pause(RETRY_PAUSES_MS[tries++])) break
                 try {
-                    inner.open(if (done > 0) at.subrange(done) else at)
+                    val length = inner.open(if (done > 0) at.subrange(done) else at)
+                    // The first answer that came says how long the whole file is.
+                    if (done == 0L && collected != null) whole = length
                     pending = false
                     return true
                 } catch (e: IOException) {
@@ -347,6 +362,7 @@ internal object SidecarLoading {
                 tries = 0
                 memory = null
                 collected = null
+                whole = C.LENGTH_UNSET.toLong()
             }
         }
     }

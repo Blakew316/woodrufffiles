@@ -111,19 +111,48 @@ class SidecarLoadingTest {
         }
     }
 
-    @Test fun aSidecarThatKeepsFailingIsTriedThreeTimesMoreThenReadsAsEmpty() {
+    @Test fun aSidecarThatKeepsFailingIsTriedOnceMoreThenReadsAsEmpty() {
         val failing = Failing(onOpen = IOException("connection reset"))
         val source = safe { failing }
-        // Opens at once (its length unknown) so the film doesn't wait: the tries come as it's read.
+        // Opens at once (its length unknown): the try comes as it's read.
         assertEquals(C.LENGTH_UNSET.toLong(), source.open(driveSrt))
         assertEquals(emptyList<Long>(), pauses)
         assertEquals(C.RESULT_END_OF_INPUT, source.read(ByteArray(10), 0, 10))
-        assertEquals(listOf(1_000L, 2_000L, 4_000L), pauses)
-        assertEquals(4, failing.opens)
+        assertEquals(SidecarLoading.RETRY_PAUSES_MS.toList(), pauses)
+        assertEquals(2, failing.opens)
         // Given up: nothing more is asked.
         assertEquals(C.RESULT_END_OF_INPUT, source.read(ByteArray(10), 0, 10))
-        assertEquals(4, failing.opens)
+        assertEquals(2, failing.opens)
         source.close()
+    }
+
+    @Test fun theTriesAtASubtitleFileHoldTheFilmBackUnderASecond() {
+        // Media3 loads the film no further than a shown subtitle file still loading has got: every pause
+        // between tries held the film's own loading still, and its start waited 7 s (1, 2 and 4 s) on them.
+        assertTrue(SidecarLoading.RETRY_PAUSES_MS.sum() < START_BUFFER_MS)
+    }
+
+    @Test fun aSidecarReadToItsLengthIsKeptWithoutReadingPastItsEnd() {
+        // Media3 reads a subtitle file of known length to its last byte and stops: it never reads the end.
+        val file = Flaky(srt.toByteArray(), failOpens = 0)
+        val factory = SidecarLoading.dataSourceFactory({ file }) { pauses += it; true }
+        val first = factory.createDataSource()
+        val length = first.open(driveSrt)
+        assertEquals(srt.toByteArray().size.toLong(), length)
+        val read = ByteArrayOutputStream()
+        val buffer = ByteArray(5)
+        while (read.size() < length) {
+            val n = first.read(buffer, 0, minOf(buffer.size.toLong(), length - read.size()).toInt())
+            read.write(buffer, 0, n)
+        }
+        first.close()
+        assertEquals(srt, read.toString())
+        // The next start (a try again after a stall, a new source): from memory, Drive asked once.
+        val again = factory.createDataSource()
+        again.open(driveSrt)
+        assertEquals(srt, String(readAll(again)))
+        again.close()
+        assertEquals("asked of Drive once", listOf(0L), file.positions)
     }
 
     @Test fun aSidecarWhoseFirstTryFailsIsReadInFullOnTheNext() {
@@ -137,7 +166,7 @@ class SidecarLoadingTest {
             val source = safe { flaky }
             source.open(driveSrt)
             assertEquals("tried again after $blip", srt, String(readAll(source)))
-            assertEquals(listOf(1_000L), pauses)
+            assertEquals(SidecarLoading.RETRY_PAUSES_MS.take(1), pauses)
             source.close()
         }
     }
