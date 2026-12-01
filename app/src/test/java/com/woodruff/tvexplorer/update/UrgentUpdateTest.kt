@@ -161,10 +161,24 @@ class UrgentUpdateTest {
         readyToInstall()
         // Someone is using Woodruff this very moment: an ordinary update would wait 2 minutes.
         Presence.pressed()
-        Updater.atStart(app)
-        waitUntil("the fix installs") { Updater.state.value.step == Step.INSTALLING }
-        // The stand-in installer answers at once: heard here, not in the next test.
-        waitUntil("the installer answers") { Updater.state.value.step != Step.INSTALLING }
+        installs { Updater.atStart(app) }
+    }
+
+    /**
+     * [start] sets the updater going, and the fix installs: every step it takes is seen as it takes it (the
+     * stand-in installer answers at once, so a look now and then could miss the install between two looks),
+     * and the installer's answer is heard here, not in the next test.
+     */
+    private fun installs(start: () -> Unit) {
+        val steps = java.util.concurrent.CopyOnWriteArrayList<Step>()
+        val watch = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch { Updater.state.collect { steps += it.step } }
+        try {
+            start()
+            waitUntil("the fix installs") { Step.INSTALLING in steps }
+            waitUntil("the installer answers") { Updater.state.value.step != Step.INSTALLING }
+        } finally {
+            watch.cancel()
+        }
     }
 
     @Test fun neverOverAFilmThatsPlayingNorAJobThatMustntBeCutShort() {
@@ -208,9 +222,7 @@ class UrgentUpdateTest {
             doorbell.pause().stop().destroy()
         }
         // Closed: the next look puts it in.
-        Updater.maybeAuto(app)
-        waitUntil("the fix installs") { Updater.state.value.step == Step.INSTALLING }
-        waitUntil("the installer answers") { Updater.state.value.step != Step.INSTALLING }
+        installs { Updater.maybeAuto(app) }
     }
 
     @Test fun aNoToAndroidsPromptIsRespected() {
