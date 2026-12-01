@@ -8,16 +8,13 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
-import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.woodruff.tvexplorer.cloud.DriveApi
@@ -36,15 +33,32 @@ import java.io.IOException
 import java.time.Duration
 import java.util.Collections
 import kotlin.random.Random
+import okhttp3.Interceptor
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody
+import okhttp3.ResponseBody.Companion.asResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import okio.Source
+import okio.Timeout
+import okio.buffer
 
 /**
- * A real ExoPlayer plays a film from a stand-in Google Drive through the player's own Drive sources,
- * built as PlayerActivity builds them (subtitle files' safe sources, Media3's default sources, the TV's
- * copy of the film's start, the next film held back, bounded pieces keeping four places, its retry
- * rules), while Drive and the network go wrong at random: Google busy or refusing over its limits,
- * connections that fail to open, reset mid-read or end early, places kept waiting dropped. The family
- * seeks back and forth meanwhile. Every film plays to its end, every byte the player read was the film's,
- * every request to Drive was bounded, and what DriveAsks was told adds up.
+ * A real ExoPlayer plays a film from a stand-in Google Drive, built with what PlayerActivity builds its
+ * player with: its sources ([playerSources]: subtitle files' safe sources, Media3's default sources, the TV's
+ * copy of the film's start, the next film held back), the film's way to Drive ([filmsToDrive]: filmClient,
+ * the token on each request, bounded pieces keeping [PLACES_KEPT] places), Media3's sources over them with
+ * its retry rules ([playerMediaSources]), its load control ([playerLoading]) and renderers. Meanwhile Drive
+ * and the network go wrong at random: Google busy or refusing over its limits, connections that fail to
+ * open, reset mid-read or end early, places kept waiting dropped. The family seeks back and forth meanwhile.
+ * Every film plays to its end, every byte the player read was the film's, every request to Drive was
+ * bounded and carried the token, and what DriveAsks was told adds up.
+ *
+ * Google is stood in for on filmClient itself (an interceptor answers its requests as Drive would), and
+ * two things are scaled to these short films: the pieces (with the films' own 8 MB, a whole one is a single
+ * piece, and nothing is bounded or kept) and the windows of the TV's copy (its own 32 MB smallest film).
  *
  * The film is a sound file of noise (Media3 opens it with no decoder; on the JVM its sound races to its
  * end, which is what's wanted here: as fast as Drive gives it).
@@ -81,20 +95,23 @@ class DrivePlaybackStressTest {
     private fun play(seed: Long, startAt: Long) {
         val rnd = Random(seed)
         val film = wav(seconds = 45, noise = Random(seed * 31))
-        val drive = Drive(film, Random(seed * 17))
         val id = "playback$seed"
         val key = "drive:$id"
+        val drive = Drive(film, id, Random(seed * 17))
         val counts = Counts()
         val loads = PlayerLoads().apply { playing = key }
-        val bounded = DataSource.Factory {
-            BoundedDriveSource(drive.connection(), DrivePieces(first = 8 * KB, most = 64 * KB), counts, more = drive::connection, placesKept = 4)
+        // The player's own way to Drive, on filmClient with Google stood in for, in pieces scaled to these films.
+        val client = PlayerActivity.filmClient.newBuilder().addInterceptor(drive).build()
+        val toDrive = filmsToDrive(client, { TOKEN }, DrivePieces(first = 8 * KB, most = 64 * KB), counts)
+        // The player's own sources over it, with a copy of the films' starts of the test's own, its windows scaled the same way.
+        val sources = playerSources(context, toDrive, loads) { upstream ->
+            DataSource.Factory { DriveStartsDataSource(upstream, StartWindows(64 * KB, 64 * KB, 512 * KB)) { cache } }
         }
-        val starts = DataSource.Factory {
-            DriveStartsDataSource(HeldDriveSource.factory(bounded, loads), StartWindows(64 * KB, 64 * KB, 512 * KB)) { cache }
-        }
-        val checked = Checked(film, SidecarLoading.dataSourceFactory(DefaultDataSource.Factory(context, starts)))
-        val p = ExoPlayer.Builder(context)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(checked).setLoadErrorHandlingPolicy(FilmStartsErrorPolicy()))
+        val checked = Checked(film, sources)
+        val heapMb = context.getSystemService(android.app.ActivityManager::class.java)?.memoryClass ?: 256
+        val p = ExoPlayer.Builder(context, playerRenderers(context))
+            .setMediaSourceFactory(playerMediaSources(checked))
+            .setLoadControl(playerLoading(heapMb, loads))
             .build()
         player = p
         val unexpected = Collections.synchronizedList(ArrayList<String>())
@@ -149,8 +166,11 @@ class DrivePlaybackStressTest {
         assertTrue("seed $seed: something went wrong ${drive.faults} times", drive.faults > 0)
         synchronized(counts) {
             assertEquals("seed $seed: requests", drive.requests, counts.requests)
-            assertEquals("seed $seed: received", drive.delivered, counts.received)
             assertEquals("seed $seed: asked", drive.asked, counts.asked)
+            // What Drive sent and the player didn't read is what OkHttp had taken in and not yet handed on (less
+            // than a buffer's 8 KB an answer) as an answer was let go of.
+            assertTrue("seed $seed: received ${counts.received} of ${drive.delivered}", counts.received <= drive.delivered)
+            assertTrue("seed $seed: received ${counts.received} of ${drive.delivered}, ${drive.answers} answers", drive.delivered - counts.received < drive.answers * 8 * KB)
         }
         // The TV's copy: the film's size as it is, and the right bytes.
         assertEquals(film.size.toLong(), ContentMetadata.getContentLength(cache.getContentMetadata(key)))
@@ -213,100 +233,98 @@ class DrivePlaybackStressTest {
     }
 
     /**
-     * Google Drive serving [film] as OkHttpDataSource sees it (ranges, the size in each Content-Range, a
-     * 416 past the end), going wrong now and then as [rnd] says. Used from the player's loading thread and
-     * the kept places' timer at once: everything here is guarded by the Drive.
+     * Google Drive serving [film] (the file [id]) to filmClient's requests, as it answers them (ranges, the size in
+     * each Content-Range, a 416 at or past the end), going wrong now and then as [rnd] says. Its answers are read on
+     * the player's loading thread and let go of on the kept places' timer at once: everything here is guarded by
+     * the Drive.
      */
-    private class Drive(private val film: ByteArray, private val rnd: Random) {
+    private class Drive(private val film: ByteArray, private val id: String, private val rnd: Random) : Interceptor {
         val problems: MutableList<String> = Collections.synchronizedList(ArrayList())
-        private val made = ArrayList<Connection>()
+        private val made = ArrayList<Answer>()
         var requests = 0
         var asked = 0L
         var delivered = 0L
         var faults = 0
+        val answers get() = synchronized(this) { made.size }
 
-        @Synchronized fun connection(): DataSource = Connection().also { made += it }
-
-        /** Whether [counts] has everything asked of Drive and sent so far. */
+        /** Whether [counts] has every request and every byte asked of Drive, and every answer has been let go of. */
         @Synchronized fun allCounted(counts: Counts): Boolean = synchronized(counts) {
-            counts.requests == requests && counts.received == delivered && counts.asked == asked
+            counts.requests == requests && counts.asked == asked && made.none { it.open }
         }
 
         /** Google lets go of some of the places kept waiting (and now and then the one being read). */
         @Synchronized fun dropSomeKept() {
-            for (c in made) if (c.isOpen && rnd.nextInt(3) == 0) {
-                if (rnd.nextBoolean()) c.failNext = true else c.endNext = true
+            for (a in made) if (a.open && rnd.nextInt(3) == 0) {
+                if (rnd.nextBoolean()) a.failNext = true else a.endNext = true
             }
         }
 
         @Synchronized private fun chance(p: Double): Boolean = rnd.nextDouble() < p
 
-        inner class Connection : DataSource {
-            @Volatile private var spec: DataSpec? = null
-            @Volatile var failNext = false
-            @Volatile var endNext = false
-            private var position = 0L
-            private var end = 0L
-            private var headers: Map<String, List<String>> = emptyMap()
-            val isOpen get() = spec != null
-
-            override fun open(dataSpec: DataSpec): Long {
-                val size = film.size.toLong()
-                val at = dataSpec.position
-                val length = dataSpec.length
-                synchronized(this@Drive) {
-                    if (spec != null) problems += "opened again while open"
-                    if (length == UNSET || length > 64 * KB) problems += "asked for $at+$length"
-                    requests++
-                    when {
-                        chance(0.03) -> { faults++; asked += maxOf(0L, length); throw refusal(503, null, dataSpec) }
-                        chance(0.01) -> { faults++; asked += maxOf(0L, length); throw refusal(429, null, dataSpec) }
-                        chance(0.01) -> { faults++; asked += maxOf(0L, length); throw refusal(403, "userRateLimitExceeded", dataSpec) }
-                        chance(0.02) -> { faults++; asked += maxOf(0L, length); throw IOException("connect timed out") }
-                    }
-                    if (at > size) {
-                        asked += maxOf(0L, length)
-                        throw HttpDataSource.InvalidResponseCodeException(
-                            416, null, DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE),
-                            mapOf("Content-Range" to listOf("bytes */$size")), dataSpec, ByteArray(0),
-                        )
-                    }
-                    position = at
-                    end = if (length == UNSET) size else minOf(size, at + length)
-                    headers = if (at == size) mapOf("Content-Range" to listOf("bytes */$size"))
-                    else mapOf("Content-Range" to listOf("bytes $at-${end - 1}/$size"), "Content-Length" to listOf("${end - at}"))
-                    asked += end - at
-                    spec = dataSpec
+        override fun intercept(chain: Interceptor.Chain): Response {
+            val request = chain.request()
+            val size = film.size.toLong()
+            synchronized(this) {
+                if (request.url.encodedPath != "/drive/v3/files/$id" || request.url.queryParameter("alt") != "media") problems += "asked for ${request.url}"
+                if (request.header("Authorization") != "Bearer $TOKEN") problems += "no token: ${request.header("Authorization")}"
+                val range = RANGE.matchEntire(request.header("Range").orEmpty())
+                if (range == null) problems += "asked without a range: ${request.header("Range")}"
+                val at = range?.groupValues?.get(1)?.toLong() ?: 0L
+                val length = range?.groupValues?.get(2)?.takeIf { it.isNotEmpty() }?.let { it.toLong() - at + 1 } ?: UNSET
+                if (length == UNSET || length > 64 * KB) problems += "asked for $at+$length"
+                requests++
+                when {
+                    chance(0.03) -> { faults++; asked += maxOf(0L, length); return refusal(request, 503, null) }
+                    chance(0.01) -> { faults++; asked += maxOf(0L, length); return refusal(request, 429, null) }
+                    chance(0.01) -> { faults++; asked += maxOf(0L, length); return refusal(request, 403, "userRateLimitExceeded") }
+                    chance(0.02) -> { faults++; asked += maxOf(0L, length); throw IOException("connect timed out") }
                 }
-                return if (length != UNSET) length else end - at
-            }
-
-            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                if (length == 0) return 0
-                synchronized(this@Drive) {
-                    if (spec == null) { problems += "read while closed"; throw IOException("closed") }
-                    if (failNext) { failNext = false; faults++; throw IOException("Connection reset while kept") }
-                    if (endNext) { endNext = false; faults++; end = position }
-                    if (position >= end) return C.RESULT_END_OF_INPUT
-                    if (chance(0.01)) { faults++; throw IOException("Connection reset") }
-                    if (chance(0.005)) { faults++; end = position; return C.RESULT_END_OF_INPUT }
-                    val n = minOf(length.toLong(), end - position, 1L + rnd.nextInt(32 * 1024)).toInt()
-                    System.arraycopy(film, position.toInt(), buffer, offset, n)
-                    position += n
-                    delivered += n
-                    return n
+                if (at >= size) {
+                    // Nothing there: at its very end, an empty answer to the player; past it, turned down.
+                    if (at > size) asked += maxOf(0L, length)
+                    return answer(request, 416, "Range Not Satisfiable", ByteArray(0).toResponseBody())
+                        .newBuilder().header("Content-Range", "bytes */$size").build()
                 }
+                val end = if (length == UNSET) size else minOf(size, at + length)
+                asked += end - at
+                val body = Answer(at, end).also { made += it }
+                return answer(request, 206, "Partial Content", body.buffer().asResponseBody(null, end - at)).newBuilder()
+                    .header("Content-Range", "bytes $at-${end - 1}/$size").header("Content-Length", "${end - at}").build()
             }
-
-            override fun getUri(): Uri? = spec?.uri
-            override fun getResponseHeaders(): Map<String, List<String>> = if (spec == null) emptyMap() else headers
-            override fun close() { spec = null }
-            override fun addTransferListener(transferListener: TransferListener) = Unit
         }
 
-        private fun refusal(code: Int, reason: String?, spec: DataSpec) = HttpDataSource.InvalidResponseCodeException(
-            code, null, null, emptyMap(), spec,
-            reason?.let { """{"error":{"errors":[{"reason":"$it"}],"code":$code}}""".toByteArray() } ?: ByteArray(0),
+        /** An answer's body: [film] from [position] to [end], as the player reads it, going wrong as it does. */
+        inner class Answer(private var position: Long, private var end: Long) : Source {
+            @Volatile var open = true
+            @Volatile var failNext = false
+            @Volatile var endNext = false
+
+            override fun read(sink: Buffer, byteCount: Long): Long {
+                synchronized(this@Drive) {
+                    if (!open) { problems += "read while closed"; throw IOException("closed") }
+                    if (failNext) { failNext = false; faults++; throw IOException("Connection reset while kept") }
+                    if (endNext) { endNext = false; faults++; end = position }
+                    if (position >= end) return -1
+                    if (chance(0.01)) { faults++; throw IOException("Connection reset") }
+                    if (chance(0.005)) { faults++; end = position; return -1 }
+                    val n = minOf(byteCount, end - position, 1L + rnd.nextInt(32 * 1024)).toInt()
+                    sink.write(film, position.toInt(), n)
+                    position += n
+                    delivered += n
+                    return n.toLong()
+                }
+            }
+
+            override fun timeout(): Timeout = Timeout.NONE
+            override fun close() { synchronized(this@Drive) { open = false } }
+        }
+
+        private fun answer(request: Request, code: Int, message: String, body: ResponseBody): Response =
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message(message).body(body).build()
+
+        private fun refusal(request: Request, code: Int, reason: String?): Response = answer(
+            request, code, "Refused",
+            (reason?.let { """{"error":{"errors":[{"reason":"$it"}],"code":$code}}""" } ?: "").toByteArray().toResponseBody(),
         )
     }
 
@@ -314,6 +332,10 @@ class DrivePlaybackStressTest {
         const val KB = 1024L
         const val MB = 1024L * 1024
         const val UNSET = C.LENGTH_UNSET.toLong()
+        /** The Google token the TV's requests carry here. */
+        const val TOKEN = "stand-in-token"
+        /** A Range header as OkHttpDataSource writes it: from a byte, to one or to the end. */
+        val RANGE = Regex("""bytes=(\d+)-(\d*)""")
 
         /** [seconds] of noise as an 8 kHz, 16-bit WAV file: every byte its own, so a wrong one shows. */
         fun wav(seconds: Int, noise: Random): ByteArray {

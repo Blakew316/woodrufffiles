@@ -1829,12 +1829,8 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
         // The TV's own decoders (and sound passed straight through to a soundbar) first; FFmpeg's
         // for the sound the TV can't play itself, so DTS and TrueHD films aren't silent.
         player = ExoPlayer.Builder(this, playerRenderers(this))
-            .setMediaSourceFactory(
-                DefaultMediaSourceFactory(dataSources()).setLoadErrorHandlingPolicy(FilmStartsErrorPolicy())
-                    // Subtitles that don't parse show nothing rather than stopping the film; Windows-encoded ones keep their accents.
-                    .setSubtitleParserFactory(SidecarLoading.parserFactory()),
-            )
-            .setLoadControl(GatedLoadControl(playerLoadControl(heapMb), loads))
+            .setMediaSourceFactory(playerMediaSources(dataSources()))
+            .setLoadControl(playerLoading(heapMb, loads))
             // The sound is chosen again when what the TV can send changes (a soundbar waking after the
             // film started, or back after a dropped connection): it went on decoded to stereo, its
             // Dolby passed straight through no more, until the player was left.
@@ -2267,10 +2263,7 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
      * asked for any of it ([HeldDriveSource]). A subtitle file beside the film that can't be read leaves
      * the film without it, and one read once is read from memory after that ([SidecarLoading]).
      */
-    private fun dataSources(): androidx.media3.datasource.DataSource.Factory =
-        SidecarLoading.dataSourceFactory(
-            DefaultDataSource.Factory(this, FilmStarts.dataSourceFactory(applicationContext, HeldDriveSource.factory(toDrive(DrivePieces.FILMS), loads))),
-        )
+    private fun dataSources(): androidx.media3.datasource.DataSource.Factory = playerSources(this, toDrive(DrivePieces.FILMS), loads)
 
     /** What this player may load now ([PlayerLoads]): a new one for each player, told what plays as it moves on. */
     private var loads = PlayerLoads()
@@ -2283,7 +2276,7 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
      * ([streamClient]). Redirects between http and https are still followed.
      */
     private fun toDrive(pieces: DrivePieces): androidx.media3.datasource.DataSource.Factory =
-        if (pieces == DrivePieces.FILMS) boundedDrive(driveAuthorized(OkHttpDataSource.Factory(filmClient), ::token), pieces, placesKept = PLACES_KEPT)
+        if (pieces == DrivePieces.FILMS) filmsToDrive(filmClient, ::token)
         else boundedDrive(driveAuthorized(OkHttpDataSource.Factory(streamClient), ::token), pieces)
 
     /**
@@ -2517,7 +2510,7 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
          * on it. A seek costs a new connection where none is free: a few hundredths of a second, next
          * to Google's wait before its first byte.
          */
-        private val filmClient by lazy {
+        internal val filmClient by lazy {
             streamClient.newBuilder()
                 .connectionPool(ConnectionPool(PLACES_KEPT + 2, 2, TimeUnit.MINUTES))
                 .protocols(listOf(Protocol.HTTP_1_1))
@@ -2612,6 +2605,50 @@ internal fun showTracks(
         }
     }.build()
 }
+
+/**
+ * The player's sources (PlayerActivity's, and the tests' that play films as it does): subtitle files read
+ * safely and kept ([SidecarLoading]), Media3's own sources for everything else, and a Drive film through the
+ * TV's copy of its start ([starts]: [FilmStarts]'s), held while it isn't the one playing ([HeldDriveSource],
+ * [loads]), on its way to Drive ([toDrive]: [filmsToDrive] for the player).
+ */
+@OptIn(UnstableApi::class)
+internal fun playerSources(
+    context: Context,
+    toDrive: androidx.media3.datasource.DataSource.Factory,
+    loads: PlayerLoads,
+    starts: (androidx.media3.datasource.DataSource.Factory) -> androidx.media3.datasource.DataSource.Factory = { FilmStarts.dataSourceFactory(context, it) },
+): androidx.media3.datasource.DataSource.Factory =
+    SidecarLoading.dataSourceFactory(DefaultDataSource.Factory(context, starts(HeldDriveSource.factory(toDrive, loads))))
+
+/**
+ * A film's own way to Google Drive: [client] (PlayerActivity's filmClient), each request carrying the token
+ * asked for afresh ([driveAuthorized], [token]), in bounded [pieces] ([boundedDrive]), keeping the places the
+ * player jumps away from open ([PLACES_KEPT]); what's asked and sent counted in [asks].
+ */
+@OptIn(UnstableApi::class)
+internal fun filmsToDrive(
+    client: okhttp3.OkHttpClient,
+    token: () -> String,
+    pieces: DrivePieces = DrivePieces.FILMS,
+    asks: DriveAskSink = DriveAsks,
+): androidx.media3.datasource.DataSource.Factory =
+    boundedDrive(driveAuthorized(OkHttpDataSource.Factory(client), token), pieces, asks, placesKept = PLACES_KEPT)
+
+/**
+ * Media3's sources for the player's items, over [sources] ([playerSources]): its rules for trying again
+ * ([FilmStartsErrorPolicy]), and subtitles that don't parse showing nothing rather than stopping the film,
+ * Windows-encoded ones keeping their accents ([SidecarLoading.parserFactory]).
+ */
+@OptIn(UnstableApi::class)
+internal fun playerMediaSources(sources: androidx.media3.datasource.DataSource.Factory): DefaultMediaSourceFactory =
+    DefaultMediaSourceFactory(sources).setLoadErrorHandlingPolicy(FilmStartsErrorPolicy())
+        .setSubtitleParserFactory(SidecarLoading.parserFactory())
+
+/** How the player loads on an app heap of [heapMb] MB ([playerLoadControl]), and only what [loads] allows ([GatedLoadControl]). */
+@OptIn(UnstableApi::class)
+internal fun playerLoading(heapMb: Int, loads: PlayerLoads): androidx.media3.exoplayer.LoadControl =
+    GatedLoadControl(playerLoadControl(heapMb), loads)
 
 /**
  * Whether a request may carry the Google token: Drive's own file URLs only — https, Google's API
