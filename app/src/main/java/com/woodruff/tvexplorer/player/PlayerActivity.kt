@@ -106,6 +106,11 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
      * language, and of two English tracks the other one came back, at normal speed.
      */
     private var savedTrackParams: androidx.media3.common.TrackSelectionParameters? = null
+    /**
+     * Whether the subtitles in [savedTrackParams] were switched on by the player for foreign speech ([autoSubsOn]),
+     * so they come back as its own: taken for the viewer's choice, they stayed on when the sound was switched to English.
+     */
+    private var savedAutoSubsOn = false
     private var savedSpeed: Float? = null
     /** What a picture is awaited for (the start, a seek) and since when, for the log. */
     private var waitingForPicture: Pair<String, Long>? = null
@@ -2035,7 +2040,7 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
             // Back to this player (not a new one): its tracks and speed as they were. As the player's own
             // settings, not a choice the viewer just made.
             if (savedPosition != null) {
-                savedTrackParams?.let { setOwnParams(p, it) }
+                savedTrackParams?.let { setOwnParams(p, it); autoSubsOn = savedAutoSubsOn }
                 savedSpeed?.let(p::setPlaybackSpeed)
             }
             // Back to it (from the doorbell, the screensaver): as it was, so paused stays paused. A
@@ -2110,6 +2115,7 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
             // Waiting for the TV's refresh rate isn't a pause.
             savedPlayWhenReady = p.playWhenReady || heldForRate
             savedTrackParams = p.trackSelectionParameters
+            savedAutoSubsOn = autoSubsOn
             savedSpeed = p.playbackParameters.speed
             savedQueue = (0 until p.mediaItemCount).map { p.getMediaItemAt(it) }.let { items ->
                 items.map { it.mediaId } to items.map { it.mediaMetadata.title?.toString() ?: "" }
