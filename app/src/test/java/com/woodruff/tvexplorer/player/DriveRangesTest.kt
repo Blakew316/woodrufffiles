@@ -2,11 +2,13 @@ package com.woodruff.tvexplorer.player
 
 import android.net.Uri
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.test.core.app.ApplicationProvider
@@ -170,6 +172,72 @@ class DriveRangesTest {
         assertSame(refusal, thrown)
         assertEquals(PlaybackErrors.reasonOf(thrown), "downloadQuotaExceeded")
         assertEquals(listOf(Triple("drive:abc123", 403, "downloadQuotaExceeded")), counts.refusals)
+    }
+
+    @Test fun anAnswerThatEndsBeforeItsFirstByteIsADroppedConnectionNotTheFilmsEnd() {
+        // Drive said the film goes on (its size), and the next piece's connection ended cleanly at once:
+        // that was taken for the film's end, and the player stopped there as if the film were over.
+        val drive = FakeDrive(film)
+        val source = BoundedDriveSource(drive, pieces, NoCounts)
+        assertEquals(film.size - 100_000L, source.open(spec(100_000)))
+        val buffer = ByteArray(1024)
+        assertEquals(8 * KB, readExactly(source, buffer, 8 * KB)) // the first piece, read through
+        drive.endNow = true
+        val thrown = assertThrows(HttpDataSource.HttpDataSourceException::class.java) { source.read(buffer, 0, buffer.size) }
+        source.close()
+        // A dropped connection: the player waits a moment and tries again from where it got.
+        assertEquals(Stall.NETWORK, PlaybackErrors.stallOf(null, thrown.reason, drive = true))
+        assertArrayEquals(film.copyOfRange(108_192, film.size), read(source, 108_192, -1))
+    }
+
+    @Test fun aSmallRequestWhoseAnswerEndsEarlyIsADroppedConnectionToo() {
+        val drive = FakeDrive(film)
+        val source = BoundedDriveSource(drive, pieces, NoCounts)
+        source.open(spec(40_000, 8 * KB)) // within the first piece: passed straight through
+        val buffer = ByteArray(1000)
+        assertEquals(1000L, readExactly(source, buffer, 1000))
+        drive.endNow = true
+        val thrown = assertThrows(HttpDataSource.HttpDataSourceException::class.java) { source.read(buffer, 0, buffer.size) }
+        source.close()
+        assertEquals(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, thrown.reason)
+        // The end of the file is still the end: a request past it ends where the file does.
+        assertArrayEquals(film.copyOfRange(film.size - 100, film.size), read(source, film.size - 100L, -1, asked = 8 * KB))
+    }
+
+    @Test fun anAnswerThatEndsEarlyNeverBecomesTheFilmsSizeInTheTvsCopy() {
+        // The TV's copy of the film's start took Drive's answer ending early for the film's end and kept
+        // that as its size: every start of the film past it said "Can't play" until the copy was let go.
+        val cache = SimpleCache(tmp.newFolder("starts"), LeastRecentlyUsedCacheEvictor(8 * MB), StandaloneDatabaseProvider(ApplicationProvider.getApplicationContext()))
+        try {
+            val windows = StartWindows(headBytes = 64 * KB, tailBytes = 64 * KB, minFileBytes = 512 * KB)
+            for (at in listOf(0L, 30_000L)) { // a piece of its own, and a small request filling a gap
+                val drive = FakeDrive(film)
+                val source = FilmStarts.cachedSource(cache, BoundedDriveSource(drive, pieces, NoCounts), windows)
+                if (at == 30_000L) read(source, 36_000, 1_000, flags = PLAYER) // kept from 36,000: the 6,000 bytes before it are asked for alone
+                source.open(spec(at, flags = PLAYER))
+                val buffer = ByteArray(1024)
+                readExactly(source, buffer, if (at == 0L) 8 * KB else 1_000)
+                drive.endNow = true
+                assertThrows("from $at", IOException::class.java) { readExactly(source, buffer, 64 * KB) }
+                source.close()
+                assertEquals("from $at", film.size.toLong(), ContentMetadata.getContentLength(cache.getContentMetadata("drive:abc123")))
+                assertArrayEquals("from $at", film.copyOfRange(600_000, 601_000), read(source, 600_000, 1_000, flags = PLAYER))
+                cache.removeResource("drive:abc123")
+            }
+        } finally {
+            cache.release()
+        }
+    }
+
+    /** Reads [count] bytes from [source], open already; how many came before its end. */
+    private fun readExactly(source: DataSource, buffer: ByteArray, count: Long): Long {
+        var n = 0L
+        while (n < count) {
+            val r = source.read(buffer, 0, minOf(buffer.size.toLong(), count - n).toInt())
+            if (r == C.RESULT_END_OF_INPUT) break
+            n += r
+        }
+        return n
     }
 
     @Test fun whatIsAskedAndReceivedIsCounted() {

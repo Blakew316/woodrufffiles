@@ -3,6 +3,7 @@ package com.woodruff.tvexplorer.player
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -76,7 +77,11 @@ internal fun boundedDrive(
  * file's. [getResponseHeaders] are the answer to the piece being read (each Content-Range names the
  * whole file's size, which is what FilmStarts checks); [getUri] is where that piece came from.
  * Errors come up as they are, so the player's tries again and its words for Google's refusals work
- * as before (a new open starts again with a small piece, from where the player got to).
+ * as before (a new open starts again with a small piece, from where the player got to). An answer
+ * that stops short of what Drive said it would send, with nothing more of it to carry on from, is a
+ * dropped connection ([endedEarly]), never the film's end: the player took it for the end, stopped
+ * there, and the TV's copy of the film's start kept that as its size (every later start past it said
+ * "Can't play").
  *
  * Passed straight through: anything not on Drive, and a request bounded already within the first
  * piece (FilmStarts filling a gap in a kept start, a subtitle file read again). A Drive answer that
@@ -164,6 +169,8 @@ internal class BoundedDriveSource(
     private var carried = false
     /** The piece open now failed (its request, or a read): it's closed, never kept. */
     private var broken = false
+    /** The bytes a request passed straight through ([through]) is to bring, as Drive's answer says; [NO_LENGTH] when it doesn't. */
+    private var throughSends = NO_LENGTH
 
     override fun addTransferListener(transferListener: TransferListener) {
         listeners += transferListener
@@ -205,7 +212,12 @@ internal class BoundedDriveSource(
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
-        if (through) return upstream.read(buffer, offset, length).also { if (it > 0) pieceRead += it }
+        if (through) {
+            val n = upstream.read(buffer, offset, length)
+            if (n > 0) pieceRead += n
+            else if (n == C.RESULT_END_OF_INPUT && drive && throughSends != NO_LENGTH && pieceRead < throughSends) throw endedEarly()
+            return n
+        }
         while (true) {
             if (end != NO_LENGTH && at >= end) return C.RESULT_END_OF_INPUT
             if (pieceOpen && at >= pieceEnd) closePiece()
@@ -224,11 +236,15 @@ internal class BoundedDriveSource(
             }
             if (n == C.RESULT_END_OF_INPUT) {
                 if (carried) { dropCarried(); continue }
-                // The piece ended early: at the file's end (nothing came, or Drive never said its
-                // size), else a connection that ended cleanly mid-piece, carried on from here.
+                // The piece ended early: at the file's end (Drive never said its size, or this answer
+                // says the file ends here), else a connection that ended cleanly mid-piece, carried on
+                // from here. One that ended before its first byte, the file going on, is a dropped
+                // connection: asked again by the player, not taken for the film's end.
                 val nothing = pieceRead == 0L
+                val sizeNow = documentSize(upstream.responseHeaders)
                 closePiece()
-                if (nothing || size == NO_LENGTH) { end = at; return C.RESULT_END_OF_INPUT }
+                if (size == NO_LENGTH || (nothing && sizeNow != NO_LENGTH && sizeNow <= at)) { end = at; return C.RESULT_END_OF_INPUT }
+                if (nothing) throw endedEarly()
                 continue
             }
             at += n
@@ -360,9 +376,19 @@ internal class BoundedDriveSource(
         runCatching { place.source.close() }
     }
 
+    /**
+     * Drive's answer stopped short of what it said it would send, with nothing to carry on from: the
+     * connection dropped (OkHttp says so of a connection that closes mid-answer), and the player tries
+     * again from where it got, as after any dropped connection.
+     */
+    private fun endedEarly() = HttpDataSource.HttpDataSourceException(
+        "Google Drive's answer ended early", checkNotNull(spec), PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, HttpDataSource.HttpDataSourceException.TYPE_READ,
+    )
+
     /** The whole request to [upstream] as it is (counted as one). */
     private fun passOn(dataSpec: DataSpec): Long {
         pieceRead = 0
+        throughSends = NO_LENGTH
         val length = try {
             upstream.open(dataSpec)
         } catch (e: IOException) {
@@ -377,6 +403,7 @@ internal class BoundedDriveSource(
             total != NO_LENGTH -> maxOf(0L, total - dataSpec.position)
             else -> maxOf(0L, length)
         }
+        if (total != NO_LENGTH) throughSends = asked
         asks.requested(key, asked)
         return length
     }
