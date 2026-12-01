@@ -206,8 +206,8 @@ class PlayerTroubleTest {
     }
 
     @Test fun aSpotHalfChosenAsTheEpisodeEndsIsDroppedForUpNext() {
-        val c = open(wav(File(tmp.root, "Backyard Science S01E01.wav")), wav(File(tmp.root, "Backyard Science S01E02.wav")), at = 179_300)
-        val p = ready(c, 179_300)
+        val c = open(wav(File(tmp.root, "Backyard Science S01E01.wav")), wav(File(tmp.root, "Backyard Science S01E02.wav")), at = 179_700)
+        val p = ready(c, 179_700)
         val view = playerView(c)
         view.showController()
         val bar = view.findViewById<TvTimeBar>(androidx.media3.ui.R.id.exo_progress)

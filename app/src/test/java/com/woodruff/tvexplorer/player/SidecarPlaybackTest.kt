@@ -63,8 +63,10 @@ class SidecarPlaybackTest {
 
     @Test fun aWindowsEncodedSidecarShowsItsAccents() {
         val dir = tmp.newFolder("Films")
-        val film = wav(File(dir, "Heat.wav"))
-        val srt = File(dir, "Heat.es.srt").apply { writeBytes("1\n00:00:00,100 --> 00:00:00,900\nSeñor, ¿qué tal?\n\n".toByteArray(charset("windows-1252"))) }
+        // The cue lasts most of the film: it shows however late its file is read in on a busy machine (a
+        // second's film with a cue in it ended now and then before the cue came).
+        val film = wav(File(dir, "Heat.wav"), seconds = 10)
+        val srt = File(dir, "Heat.es.srt").apply { writeBytes("1\n00:00:00,100 --> 00:00:09,500\nSeñor, ¿qué tal?\n\n".toByteArray(charset("windows-1252"))) }
         val p = prepared(film, listOf(Sidecar(Uri.fromFile(srt).toString(), "application/x-subrip", "es")))
         val shown = ArrayList<String>()
         p.addListener(object : Player.Listener {
