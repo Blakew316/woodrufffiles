@@ -229,9 +229,9 @@ class CompanionRoutes(private val ctx: Context) {
             require(ref is com.woodruff.tvexplorer.player.MediaRef.Drive) { "Only Google Drive videos can be watched together" }
             WatchLibrary.changed()
             val start = WatchStart.of(ctx, b, b.optString("title").ifBlank { "Video" })
-            // Started for a Watch together (or by a TV that doesn't say, as an older Woodruff and the LG TV):
+            // Started for a Watch together (or by another TV that doesn't say, as an older Woodruff and the LG TV):
             // this player follows the leader. A phone's start doesn't, nor does anything started here later.
-            val follows = b.optBoolean("together", true)
+            val follows = WatchStart.follows(b, fromTv = TvLinks.isLinkKey(ctx, s.parameters["k"]?.firstOrNull()))
             started(launch(PlayerActivity.intent(ctx, listOf(start.key), listOf(start.title), start.key, start.positionMs, follows = follows), hold = true))
         }
         // A message the hub pinned: "at" is when it was pinned there (a hub from before sends none),

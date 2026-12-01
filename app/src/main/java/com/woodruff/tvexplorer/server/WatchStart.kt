@@ -29,6 +29,15 @@ internal object WatchStart {
     fun goesOn(b: JSONObject): Boolean = b.optBoolean("latest")
 
     /**
+     * Whether a start on this TV ([b], from /api/watch) is for a Watch together, so that its player follows the
+     * leader: as [b] says ("together", which a TV on this Woodruff always sends), else when another TV sent it
+     * ([fromTv]: with this TV's link key, as a TV on an older Woodruff and the LG TV start a Watch together). The
+     * phone's Play on this TV (the phone page's and the family's app's, which don't say) never follows: a TV that
+     * had left a Watch together was pulled to the leader's episode and spot under a film the phone had started.
+     */
+    fun follows(b: JSONObject, fromTv: Boolean): Boolean = if (b.has("together")) b.optBoolean("together") else fromTv
+
+    /**
      * What [b] starts once the other TVs' latest progress is in: [watching] is this TV's Continue
      * watching then (asked for only for a show's "go on"), [knows] whether this TV has a spot for a
      * video, or knows it was finished. One it knows nothing of (sharing is off, or it was never

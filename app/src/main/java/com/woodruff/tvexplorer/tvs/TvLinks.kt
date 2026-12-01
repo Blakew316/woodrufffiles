@@ -478,7 +478,8 @@ object TvLinks {
      * [resume]: [tv] starts it where the family last stopped, which it knows best ([positionMs] is
      * for a TV on an older Woodruff); [latest]: a show's newest episode there. [together]: a Watch
      * together, whose leader [tv]'s player then follows; a phone's start there doesn't (false). A start
-     * that doesn't say (an older Woodruff, the LG TV) is taken as one.
+     * that doesn't say is taken as one when another TV sent it (an older Woodruff, the LG TV), never when
+     * a phone did ([com.woodruff.tvexplorer.server.WatchStart.follows]).
      */
     fun watch(tv: LinkedTv, key: String, title: String, positionMs: Long, again: Boolean = true, resume: Boolean = false, latest: Boolean = false, together: Boolean = true): JSONObject {
         val body = JSONObject().put("key", key).put("title", title).put("position", positionMs).put("together", together)
