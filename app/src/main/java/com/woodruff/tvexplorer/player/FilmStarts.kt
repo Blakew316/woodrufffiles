@@ -326,7 +326,12 @@ private class SizeCheckedDataSource(
     override fun addTransferListener(transferListener: TransferListener) = upstream.addTransferListener(transferListener)
 
     override fun open(dataSpec: DataSpec): Long {
-        val length = upstream.open(dataSpec)
+        val length = try {
+            upstream.open(dataSpec)
+        } catch (e: IOException) {
+            outOfDate(dataSpec, e)
+            throw e
+        }
         val key = dataSpec.key ?: return length
         val size = wholeSize(upstream.responseHeaders, dataSpec.position, dataSpec.length, length)
         // The cache's record of the film's size. If the cache can't even be read, nothing is checked
@@ -339,6 +344,24 @@ private class SizeCheckedDataSource(
             kept != size -> stale(key, size)
         }
         return length
+    }
+
+    /**
+     * Drive refused a read that the kept start's own file has bytes for ("416: nothing there"): the
+     * file was replaced by a smaller one, and the kept index points past its end. Thrown away as any
+     * out-of-date start is ([stale]), so the film starts again from Drive with the new file's index.
+     * Continue watching of a 20 GB film replaced by a 6 GB one said "Can't play" past the new end, at
+     * every try, for as long as the old start was kept. A read past the end of the file as kept isn't
+     * that: the error goes on as it is.
+     */
+    private fun outOfDate(dataSpec: DataSpec, e: IOException) {
+        val refusal = generateSequence<Throwable>(e) { it.cause }.take(10)
+            .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>().firstOrNull() ?: return
+        if (refusal.responseCode != 416) return
+        val key = dataSpec.key ?: return
+        val kept = runCatching { ContentMetadata.getContentLength(cache.getContentMetadata(key)) }.getOrNull() ?: return
+        if (kept == NO_LENGTH || dataSpec.position >= kept) return
+        stale(key, documentSize(refusal.headerFields).takeIf { it != NO_LENGTH })
     }
 
     /** Throws [key]'s kept start away, notes the file's size as it is now (if known), and stops this read. */

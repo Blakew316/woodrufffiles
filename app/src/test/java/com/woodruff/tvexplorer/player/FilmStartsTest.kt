@@ -107,6 +107,27 @@ class FilmStartsTest {
         assertEquals(3, drive.opens.size)
     }
 
+    @Test fun aFilmReplacedInDriveByASmallerOneIsStartedAgainFromDrivePastItsNewEnd() {
+        // Continue watching an hour in, the old index's spot is past the end of the new, smaller file:
+        // Drive answers 416, which said "Can't play" at every try for as long as the old start was kept.
+        val far = 1_800 * KB
+        val old = film(2 * MB.toInt(), seed = 1)
+        val drive = FakeDrive(old, refusesPastEnd = true)
+        resume(FilmStarts.cachedSource(cache, drive, windows), old, resumeAt = far)
+
+        val new = film((1_200 * KB).toInt(), seed = 2)
+        drive.film = new
+        val again = FilmStarts.cachedSource(cache, drive, windows)
+        read(again, 0, HEADER)
+        read(again, old.size - CUES, -1)
+        assertThrows(StaleStartException::class.java) { read(again, far, 200 * KB.toInt()) }
+        assertTrue(cache.getCachedSpans(key).isEmpty())
+        assertTrue(ContentMetadata.getContentLength(cache.getContentMetadata(key)) in setOf(C.LENGTH_UNSET.toLong(), new.size.toLong()))
+
+        // Started again: all of it from Drive, and all of it the new film.
+        assertEquals(slices(new), resume(FilmStarts.cachedSource(cache, drive, windows), new))
+    }
+
     @Test fun aStaleStartStopsTheFilmAtOnceInsteadOfBeingTriedAgain() {
         val policy = FilmStartsErrorPolicy()
         fun info(e: IOException) = LoadErrorHandlingPolicy.LoadErrorInfo(
@@ -336,7 +357,7 @@ class FilmStartsTest {
      * from anywhere else as a range, saying the whole size in Content-Range ([saysSize] false: an
      * answer that says nothing of it). Records each request's position and length.
      */
-    private class FakeDrive(var film: ByteArray, var saysSize: Boolean = true) : DataSource {
+    private class FakeDrive(var film: ByteArray, var saysSize: Boolean = true, val refusesPastEnd: Boolean = false) : DataSource {
         val opens = ArrayList<Pair<Long, Long>>()
         private var spec: DataSpec? = null
         private var position = 0L
@@ -344,6 +365,12 @@ class FilmStartsTest {
 
         override fun open(dataSpec: DataSpec): Long {
             opens += dataSpec.position to dataSpec.length
+            // Drive's answer to a range past the file's end: 416, with the file's size.
+            if (refusesPastEnd && dataSpec.position >= film.size) {
+                throw androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
+                    416, "Range Not Satisfiable", null, mapOf("Content-Range" to listOf("bytes */${film.size}")), dataSpec, ByteArray(0),
+                )
+            }
             spec = dataSpec
             position = dataSpec.position
             end = if (dataSpec.length == C.LENGTH_UNSET.toLong()) film.size.toLong() else minOf(film.size.toLong(), dataSpec.position + dataSpec.length)
