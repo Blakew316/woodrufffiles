@@ -981,13 +981,14 @@ private fun CamerasPanel(vm: MainViewModel, modifier: Modifier) {
             focusedCam = r
         }
     }
-    // "One at a time" (and low-memory TVs): one tile streams, moving on every minute; the others
-    // show their last frame. The tile you're on always plays. (Each move stops one stream and
-    // starts another, and Google allows only so many of those an hour per camera.)
+    // "One at a time" (and low-memory TVs): one tile streams, moving on every two minutes; the others
+    // show their last frame. The tile you're on always plays. (Each move stops one stream and starts
+    // another, and Google allows only so many commands a minute: every minute, that cost twice what
+    // four live tiles do. It moves on before a renewal would be due.)
     val mode = Appearance.homeCameras
     val rotate = mode == Appearance.HomeCameras.ROTATE || (lowRam && mode == Appearance.HomeCameras.ALL)
     var turn by remember { mutableIntStateOf(0) }
-    LaunchedEffect(rotate, onScreen) { while (rotate && onScreen) { delay(60_000); turn++ } }
+    LaunchedEffect(rotate, onScreen) { while (rotate && onScreen) { delay(com.woodruff.tvexplorer.nest.ROTATE_EVERY_MS); turn++ } }
     LaunchedEffect(visible) { onScreen = false; if (visible) { delay(1_500); onScreen = true } }
     val liveTiles = onScreen && mode != Appearance.HomeCameras.OFF
     val shown = cams.take(4)

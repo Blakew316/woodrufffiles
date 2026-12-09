@@ -143,7 +143,9 @@ class CameraStream(private val context: Context, private val camera: Camera) {
                     val id = sessionId
                     sessionId = null
                     teardown()
-                    if (id != null) runCatching { NestApi.stopStream(context, camera, id) }
+                    // Told to stop, so the camera stops sending (a battery camera's five minutes otherwise): unless
+                    // the minute is busy already, when the session is left to end by itself.
+                    if (id != null && Gate.stopNow()) runCatching { NestApi.stopStream(context, camera, id) }
                     onClosed?.invoke()
                 }
             }
@@ -176,7 +178,7 @@ class CameraStream(private val context: Context, private val camera: Camera) {
                 _status.value = health.failed(clock())
             }
             teardown()
-            val stopping = stopOld?.let { id -> scope.launch { NestApi.stopStream(context, camera, id) } }
+            val stopping = stopOld?.let { id -> Gate.spent(); scope.launch { NestApi.stopStream(context, camera, id) } }
             // Back off: 5 s more after each failure in a row, up to two minutes, so a camera that's
             // off doesn't spam Google; but at once when the TV's network comes back (woken from
             // standby), not minutes later.
@@ -217,6 +219,7 @@ class CameraStream(private val context: Context, private val camera: Camera) {
             if (r == null) {
                 if (now >= renewAt) {
                     val id = sessionId ?: throw IllegalStateException("No live session to extend")
+                    Gate.spent()
                     renewal = scope.async { NestApi.extendStream(context, camera, id) }
                 }
             } else if (r.isCompleted) {
@@ -291,7 +294,8 @@ class CameraStream(private val context: Context, private val camera: Camera) {
 
     /**
      * Stops the stream (only [CameraStreams] does, once no view shows it); [then] runs (on a
-     * background thread) once the connection is fully torn down and Google told to stop.
+     * background thread) once the connection is fully torn down and Google told to stop (in a busy
+     * minute it isn't told, and the session ends by itself within five minutes).
      */
     fun close(then: () -> Unit = {}) {
         onClosed = then
@@ -579,19 +583,27 @@ class CameraStream(private val context: Context, private val camera: Camera) {
      * two from the third time running: [GateTimes]) instead of each retrying on its own.
      */
     private object Gate {
-        private val lock = Mutex()
         private val times = GateTimes()
         /** Until when (elapsedRealtime) every camera here holds off after "too many requests"; 0: it never has. */
         val limitedUntil = MutableStateFlow(0L)
 
-        /** Waits for this stream's turn ([GateTimes.turn], asked again after each wait). */
-        suspend fun awaitTurn() = lock.withLock {
+        /**
+         * Waits for this stream's turn ([GateTimes.turn], asked again after each wait). Nothing is held while it
+         * waits: with the doorbell's view up, its start goes ahead of the tiles waiting for room in a busy minute.
+         */
+        suspend fun awaitTurn() {
             while (true) {
-                val wait = times.turn(SystemClock.elapsedRealtime())
+                val wait = times.turn(SystemClock.elapsedRealtime(), urgent = CameraStreams.ringViewUp)
                 if (wait <= 0) break
-                delay(wait)
+                delay(minOf(wait, 5_000L))
             }
         }
+
+        /** A renewal, or a stop that has to go, went out: counted against the minute. */
+        fun spent() = times.spent(SystemClock.elapsedRealtime())
+
+        /** Whether a closing stream's stop goes out now ([GateTimes.stopNow]); else its session ends by itself. */
+        fun stopNow(): Boolean = times.stopNow(SystemClock.elapsedRealtime())
 
         fun limited() {
             val now = SystemClock.elapsedRealtime()

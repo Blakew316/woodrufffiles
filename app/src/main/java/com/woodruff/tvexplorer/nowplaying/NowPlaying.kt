@@ -386,5 +386,14 @@ internal fun sessionCan(actions: Long): List<String> = buildList {
     if (actions and PlaybackState.ACTION_SKIP_TO_NEXT != 0L) add(MediaAction.NEXT.wire)
 }
 
-/** Exists only so Android can grant access to other apps' media sessions (Notification access). */
-class MediaWatcher : NotificationListenerService()
+/**
+ * Exists so Android can grant access to other apps' media sessions (Notification access). Android binds it by itself,
+ * at boot and again after it closed Woodruff behind another app: the phone connection, which the camera alerts and the
+ * update checks run in, is started again then if it isn't up ([com.woodruff.tvexplorer.server.TransferService.startAgain]).
+ */
+class MediaWatcher : NotificationListenerService() {
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        runCatching { com.woodruff.tvexplorer.server.TransferService.startAgain(applicationContext) }
+    }
+}

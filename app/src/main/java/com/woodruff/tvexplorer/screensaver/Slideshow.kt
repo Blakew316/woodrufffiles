@@ -246,6 +246,8 @@ class SlideshowDream : DreamService() {
     override fun onDreamingStarted() {
         super.onDreamingStarted()
         up = this
+        // The phone connection (camera alerts, update checks), if Android closed it and refused its restart.
+        runCatching { com.woodruff.tvexplorer.server.TransferService.startAgain(applicationContext) }
         view?.start()
         doorbell = Doorbell.watchFor(Doorbell.Host.SCREENSAVER) { ring -> openDoorbell(ring) }
     }

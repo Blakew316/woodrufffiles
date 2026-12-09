@@ -215,6 +215,47 @@ class StreamHealthTest {
         assertEquals(60_000L, gate.coolingMs(27_000))
     }
 
+    @Test fun aTilesStartWaitsForRoomInABusyMinuteButTheDoorbellsViewDoesNot() {
+        val gate = GateTimes()
+        // Eight starts, two seconds apart: the minute is full.
+        (0 until MINUTE_BUDGET).forEach { assertEquals(0L, gate.turn(10_000L + it * START_GAP_MS)) }
+        val after = 10_000L + MINUTE_BUDGET * START_GAP_MS
+        // A ninth tile waits until the first of them is a minute old; the doorbell's own view goes now.
+        assertEquals(10_000L + 60_000L - after, gate.turn(after))
+        assertEquals(0L, gate.turn(after, urgent = true))
+        // That one is counted too: the tile now waits for the second start to be a minute old.
+        assertEquals(12_000L + 60_000L - 70_000L, gate.turn(70_000L))
+        assertEquals(0L, gate.turn(72_000L))
+    }
+
+    @Test fun renewalsAndStopsCountAgainstTheMinute() {
+        val gate = GateTimes()
+        (0 until MINUTE_BUDGET - 1).forEach { gate.spent(1_000L + it) }
+        assertEquals(0L, gate.turn(5_000L))
+        assertEquals(1_000L + 60_000L - 7_000L, gate.turn(7_000L))
+        // A minute on, there's room again.
+        assertEquals(0L, gate.turn(70_000L))
+    }
+
+    @Test fun aStopIsSentOnlyWhileTheMinuteIsQuiet() {
+        val gate = GateTimes()
+        // Six tiles closing after a quiet while: four stops go, the other two sessions end by themselves.
+        assertEquals(listOf(true, true, true, true, false, false), (0 until 6).map { gate.stopNow(100_000L + it) })
+        // So coming straight back, four tiles start without waiting for room.
+        (0 until 4).forEach { assertEquals(0L, gate.turn(110_000L + it * START_GAP_MS)) }
+        // Just after six starts, a stop isn't sent at all.
+        val busy = GateTimes()
+        (0 until 6).forEach { busy.turn(10_000L + it * START_GAP_MS) }
+        assertEquals(false, busy.stopNow(30_000L))
+        assertEquals(true, busy.stopNow(10_000L + 2 * START_GAP_MS + 60_000L))
+    }
+
+    @Test fun oneAtATimeMovesOnBeforeARenewalIsDue() {
+        // A stream is renewed four minutes in: a tile that moves on every two never renews.
+        assertTrue(ROTATE_EVERY_MS < 4 * 60_000L)
+        assertTrue(ROTATE_EVERY_MS >= 2 * 60_000L)
+    }
+
     @Test fun theScreensStreamsStayUnderTheDoorbellsViewAndOnlyThere() {
         assertEquals(CameraStreams.LINGER_MS, releaseLingerMs(linger = true, underRingView = false))
         assertEquals(0L, releaseLingerMs(linger = false, underRingView = false))

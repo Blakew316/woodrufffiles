@@ -138,27 +138,72 @@ internal fun cooldownMs(strikes: Int, ring: Boolean = false): Long = when {
 }
 
 /**
- * When this TV may next ask Google for a stream, shared by every camera on it: starts go [START_GAP_MS] apart, and
- * after "too many requests" all of them wait it out together ([cooldownMs]) instead of each trying by itself. Times
- * are a steady clock's (SystemClock.elapsedRealtime: the TV's own steps as it wakes, and a wait ended early or ran
- * on). The stream's turns are taken one at a time by its caller; [limited] may come from any thread.
+ * Camera commands a minute from one TV before a tile's start waits: Google counts every start, renewal and stop
+ * against one limit by the minute (ten, for the whole household's sign-in: the other TVs, the Mac's pictures and the
+ * phones among them), so spacing them a few seconds apart changes nothing; the count does.
+ */
+internal const val MINUTE_BUDGET = 8
+
+/**
+ * A stop is sent only while fewer commands than this went out in the last minute: with more, the session is left to
+ * end by itself (Google ends it within five minutes) and the room is kept for the starts that follow. Leaving a
+ * screen of six tiles and coming back sent six stops and six starts at once.
+ */
+internal const val STOP_ROOM = 4
+
+/**
+ * "One at a time": the live tile moves on this often. Every minute, a stop and a start each time cost twice what four
+ * live tiles' renewals do; at two minutes it costs the same, and the stream it leaves is closed before a renewal is due.
+ */
+internal const val ROTATE_EVERY_MS = 120_000L
+
+private const val MINUTE_MS = 60_000L
+
+/**
+ * When this TV may next ask Google for a stream, shared by every camera on it: starts go [START_GAP_MS] apart, after
+ * "too many requests" all of them wait it out together ([cooldownMs]) instead of each trying by itself, and a tile's
+ * start waits while [MINUTE_BUDGET] commands went out in the last minute. Times are a steady clock's
+ * (SystemClock.elapsedRealtime: the TV's own steps as it wakes, and a wait ended early or ran on). Any thread.
  */
 internal class GateTimes {
     private var nextStart = 0L
     private var cooldownUntil = 0L
     private var strikes = 0
+    /** When each command of the last minute went out, oldest first. */
+    private val sent = ArrayDeque<Long>()
+
+    /** How long until the last minute has room for another command at [now]; 0: it has. */
+    private fun fullForMs(now: Long, room: Int): Long {
+        while (sent.isNotEmpty() && now - sent.first() >= MINUTE_MS) sent.removeFirst()
+        return if (sent.size < room) 0L else sent[sent.size - room] + MINUTE_MS - now
+    }
+
+    /** A renewal (or a stop that has to go) went out at [now]: counted. */
+    @Synchronized fun spent(now: Long) { fullForMs(now, MINUTE_BUDGET); sent.addLast(now) }
+
+    /** Whether a stop goes out at [now] ([STOP_ROOM]); counted when it does. */
+    @Synchronized fun stopNow(now: Long): Boolean {
+        if (fullForMs(now, STOP_ROOM) > 0) return false
+        sent.addLast(now)
+        return true
+    }
 
     /**
-     * How long a start must still wait at [now]; 0: it goes now, and is counted. Asked again after each wait, as
+     * How long a start must still wait at [now]; 0: it goes now, and is counted. [urgent]: the doorbell's own view is
+     * up, and its start doesn't wait for room in a busy minute. Asked again after each wait, as
      * "too many requests" may have come meanwhile: a start that had already waited went through into it, was
      * refused too, and doubled the wait for everyone.
      */
-    @Synchronized fun turn(now: Long): Long {
+    @Synchronized fun turn(now: Long, urgent: Boolean = false): Long {
         val wait = maxOf(nextStart, cooldownUntil) - now
         if (wait > 0) return wait
+        // A busy minute: a tile waits for room. Not the doorbell's own view ([urgent]): who is at the door goes first.
+        val full = fullForMs(now, MINUTE_BUDGET)
+        if (full > 0 && !urgent) return full
         // A start after a cooldown that has ended: start forgiving.
         if (cooldownUntil != 0L) { strikes = maxOf(0, strikes - 1); cooldownUntil = 0L }
         nextStart = now + START_GAP_MS
+        sent.addLast(now)
         return 0L
     }
 

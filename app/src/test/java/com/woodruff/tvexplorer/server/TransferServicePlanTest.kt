@@ -50,6 +50,12 @@ class TransferServicePlanTest {
         val on = { asked++; true }
         val off = { asked++; false }
         assertEquals(StartMode.STOP, startMode(TransferService.ACTION_STOP, restarted = false, startsByItself = on))
+        // Started again from the screensaver or the notification listener: only when it's down, wasn't stopped on
+        // purpose, and is meant to start by itself.
+        assertEquals(true, shouldStartAgain(up = false, stoppedOnPurpose = false, startsByItself = true))
+        assertEquals(false, shouldStartAgain(up = true, stoppedOnPurpose = false, startsByItself = true))
+        assertEquals(false, shouldStartAgain(up = false, stoppedOnPurpose = true, startsByItself = true))
+        assertEquals(false, shouldStartAgain(up = false, stoppedOnPurpose = false, startsByItself = false))
         assertEquals(StartMode.RUN, startMode(null, restarted = false, startsByItself = off))
         // Only a restart Android made by itself (no intent) asks "Start when the TV turns on".
         assertEquals(0, asked)

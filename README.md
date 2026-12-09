@@ -282,7 +282,8 @@ each TV screen and phone-app tab, light and dark (`gallery` job in the build wor
   Offline, it searches the saved library. If Google Drive isn't set up, its sign-in has ended or the Google keys are
   refused, Search says so and offers the one button that fixes it.
 - **Cameras on Home** (Settings → Appearance): *All live*, *One at a time (lighter)* (one tile streams and
-  moves on every minute, the tile you're on always plays) or *Off*. Tiles that aren't streaming show the last
+  moves on every two minutes, the tile you're on always plays; every minute, the stop and the start
+  at each move cost twice the commands four live tiles do) or *Off*. Tiles that aren't streaming show the last
   frame seen from that camera. TVs Android marks as low-memory (usually 1 GB) use one at a time automatically.
   Each camera has one live stream shared by Home, the grid, full screen and the doorbell, so moving between them (or a
   ring) shows the picture at once; a stream no screen shows closes after about 10 s, and at once when Woodruff leaves
@@ -296,7 +297,10 @@ each TV screen and phone-app tab, light and dark (`gallery` job in the build wor
   minutes, until its picture has run for a minute, so a camera that's off never floods Google with requests. New
   streams start 2 s apart on a TV, and when Google says *too many requests* every camera there waits a minute (two
   from the third time running; 15 s the first time while the doorbell's camera is up), which the doorbell's camera
-  says in words. A stream is renewed a minute before Google would end it, and a renewal Google can't take just then
+  says in words. Google counts every start, renewal and stop against one limit by the minute, so a TV counts its
+  own: once eight went out in a minute a tile's start waits for room (the doorbell's camera never does), and a
+  closing stream is told to stop only while fewer than four went out (otherwise its session ends by itself within
+  five minutes). A stream is renewed a minute before Google would end it, and a renewal Google can't take just then
   is asked again twice, 20 s apart, before the picture is dropped. In full screen and in the doorbell's camera,
   Left / Right start a camera's stream once they've rested on it for 0.4 s, not for every camera passed. WebRTC is
   loaded only once cameras are about to play: Home's live tiles, the Command center or a doorbell ring.
@@ -780,7 +784,9 @@ The other `tools/gallery/phone_*_check.mjs` scripts run the same way. `phone.mjs
   The TV takes an approval only for a sign-in it started itself, from its own connect screen or from its phone app.
 
 - The phone connection (the TV's small web server) starts by itself when the TV turns on, unless Settings → TVs &
-  phones → *Start when the TV turns on* is off; a notification shows while it's running.
+  phones → *Start when the TV turns on* is off; a notification shows while it's running. If Android ends it while
+  Woodruff is closed, it's started again when the TV's notification access reconnects and when the screensaver
+  starts, unless you turned it off yourself.
 - Every request needs a random 12-character key. The key is in the QR code and URL shown on the TV, and it's kept, so
   phones stay paired; Settings → Advanced → *Reset phone pairing* replaces it, and every phone scans the new code.
 - The server can only reach the shared storage volumes, never the app's private data.

@@ -113,7 +113,7 @@ class TransferService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // A sticky restart (Android bringing the service back after a kill) comes without an intent.
         when (startMode(intent?.action, restarted = intent == null) { AutoStart.enabled(this) }) {
-            StartMode.STOP -> { stopSelf(); return START_NOT_STICKY }
+            StartMode.STOP -> { stoppedOnPurpose = true; stopSelf(); return START_NOT_STICKY }
             StartMode.STAY_OFF -> { stopSelf(startId); return START_NOT_STICKY }
             StartMode.RUN -> Unit
         }
@@ -425,6 +425,7 @@ class TransferService : Service() {
          * let it start (from the background on Android 12+), whatever waits for it hears why.
          */
         fun start(context: Context) {
+            stoppedOnPurpose = false
             if (_state.value.running) return
             // Why an earlier run stopped is no answer for this one.
             synchronized(lock) { if (live == null && _state.value.error != null) _state.value = ServerState() }
@@ -437,7 +438,23 @@ class TransferService : Service() {
         }
 
         fun stop(context: Context) {
+            stoppedOnPurpose = true
             context.stopService(Intent(context, TransferService::class.java))
+        }
+
+        /** Stopped on purpose (its notification's Stop, Settings) in this run of the app: [startAgain] leaves it off. */
+        @Volatile private var stoppedOnPurpose = false
+
+        /**
+         * Starts it again where it's meant to run by itself ([AutoStart]) and isn't up. Android may close Woodruff
+         * behind another app and refuse the restart; the camera alerts and the update checks run in this service, and
+         * stayed off until Woodruff was next opened. Called from where Android may let a service start: its
+         * notification listener bound again, its screensaver coming up. Not after a Stop on purpose; a refusal is as
+         * harmless as at any start ([start]).
+         */
+        fun startAgain(context: Context) {
+            val up = synchronized(lock) { live != null }
+            if (shouldStartAgain(up, stoppedOnPurpose, AutoStart.enabled(context))) start(context)
         }
 
         /**
@@ -485,6 +502,10 @@ internal enum class StartMode {
     /** Android brought it back after closing Woodruff, but it's not to start by itself ("Start when the TV turns on" is off). */
     STAY_OFF,
 }
+
+/** Whether [TransferService.startAgain] starts it: not [up], not [stoppedOnPurpose], and meant to start by itself. */
+internal fun shouldStartAgain(up: Boolean, stoppedOnPurpose: Boolean, startsByItself: Boolean): Boolean =
+    !up && !stoppedOnPurpose && startsByItself
 
 /**
  * What a start of the service does: [action] is the start's, [restarted] when Android brought it back
