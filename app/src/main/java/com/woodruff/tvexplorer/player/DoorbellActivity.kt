@@ -355,6 +355,14 @@ class DoorbellActivity : ComponentActivity(), com.woodruff.tvexplorer.update.OnS
         fun intent(context: Context, camera: String): Intent =
             Intent(context, DoorbellActivity::class.java).putExtra(EXTRA_CAMERA, camera)
 
+        /**
+         * [camera] live from one of Woodruff's screens, with no ring (OK on its notice in Notifications): Back
+         * returns to [backTo], it closes by itself as over any screen, and only a ring from now on is said to have rung.
+         */
+        fun look(context: Context, camera: String, backTo: String): Intent =
+            intent(context, camera).putExtra(EXTRA_ORIGIN, Origin.SCREEN.name).putExtra(EXTRA_AT, System.currentTimeMillis())
+                .putExtra(EXTRA_BACK_TO, backTo)
+
         /** For [ring], over [origin]; [backTo] names the Woodruff screen it opened over ("Home"), for its hint. */
         fun intent(context: Context, ring: Doorbell.Ring, origin: Origin, backTo: String? = null): Intent =
             intent(context, ring.camera).putExtra(EXTRA_ORIGIN, origin.name).putExtra(EXTRA_AT, ring.at)

@@ -352,7 +352,9 @@ each TV screen and phone-app tab, light and dark (`gallery` job in the build wor
   "Pop-ups over other apps" is allowed in Settings (also on Android 7 TVs, such as older Fire TV sticks). On a TV
   where that can't be allowed, the same card still shows over Woodruff's own screens (a film, a photo, the slideshow,
   the doorbell's camera, the screensaver), drawn in that screen's own window, and leaves with it; only over other apps
-  is it an Android notification there. They're also kept in the Notifications screen. Announcements and the doorbell play a soft chime (Settings → Advanced → *Chime for
+  is it an Android notification there. They're also kept in the Notifications screen, where OK on a camera's alert
+  shows the family's Mac's picture of it again, larger (kept for the last ten camera alerts), and *Watch live* opens
+  that camera full screen on a TV that has the cameras connected. Announcements and the doorbell play a soft chime (Settings → Advanced → *Chime for
   announcements*; never for mail, never while the TV is asleep). While the TV's screen is on the Apple TV, the TV
   draws and chimes no camera or doorbell alert and no mail of its own over it, and takes one already up away:
   Woodruff on the Apple TV shows those itself. Announcements and messages from a phone still show. The TV knows from

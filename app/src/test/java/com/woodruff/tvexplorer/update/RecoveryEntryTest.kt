@@ -102,17 +102,22 @@ class RecoveryEntryTest {
         // app; the updater still knows its main screen is (Android's install prompt opens over it).
         assertFalse(AppVisibility.foreground)
         assertTrue(RecoveryView.inFront)
-        // A message from a phone: shown as it would be over any other app (here, without the pop-up
-        // permission, as Android's notification), not handed to a banner nobody sees.
+        // A message from a phone: not handed to a banner nobody sees, but shown as its card (here, without the
+        // pop-up permission, in this screen's own window, which needs none; not as Android's notification, which a
+        // TV doesn't draw over a screen).
         val nm = app.getSystemService(android.app.NotificationManager::class.java)
         try {
-            Notices.post(app, NoticeSource.PHONE, "Dinner's ready", "Come down when you can")
-            assertEquals(1, shadowOf(nm).allNotifications.size)
+            val sent = Notices.post(app, NoticeSource.PHONE, "Dinner's ready", "Come down when you can")
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(sent.id, com.woodruff.tvexplorer.notify.NoticeOverlay.up?.id)
+            assertEquals(0, shadowOf(nm).allNotifications.size)
         } finally {
             Notices.clear(app)
             Notices.dismissLatest()
         }
         controller.pause().stop()
+        // The card went with the screen it was drawn in.
+        assertNull(com.woodruff.tvexplorer.notify.NoticeOverlay.up)
         assertFalse(RecoveryView.inFront)
         controller.destroy()
     }

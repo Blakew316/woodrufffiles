@@ -10,6 +10,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -37,6 +40,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.woodruff.tvexplorer.notify.Chime
+import com.woodruff.tvexplorer.notify.Notice
+import com.woodruff.tvexplorer.notify.NoticePictures
 import com.woodruff.tvexplorer.notify.NoticeSource
 import com.woodruff.tvexplorer.notify.Notices
 import com.woodruff.tvexplorer.player.PlayerActivity
@@ -73,6 +78,11 @@ fun NotificationsScreen(vm: MainViewModel) {
     BackHandler { openSidebar() }
     LaunchedEffect(Unit) { Notices.markAllRead(context) }
     if (announcing) AnnounceDialog(vm, onDismiss = { announcing = false })
+    // OK on a camera's notice: its picture, larger.
+    var looking by remember { mutableStateOf<Notice?>(null) }
+    looking?.let { n ->
+        AlertPictureDialog(n, canWatch = camerasHere(), onWatch = { n.camera?.let { watchLive(context, it) } }, onDismiss = { looking = null })
+    }
 
     Column(Modifier.fillMaxSize().padding(start = 32.dp, end = 32.dp, top = 28.dp)) {
         Row {
@@ -103,6 +113,17 @@ fun NotificationsScreen(vm: MainViewModel) {
                     PlatterListItem(
                         platter,
                         onClick = {
+                            // A camera's alert: the Mac's picture of it again, where it was kept, with the camera
+                            // live from there; else straight to the camera, where this TV has the cameras.
+                            val camera = n.camera
+                            if (n.link == null && camera != null) {
+                                when {
+                                    NoticePictures.file(context, n.id) != null -> looking = n
+                                    camerasHere() -> watchLive(context, camera)
+                                    else -> vm.say("No picture was kept for this alert")
+                                }
+                                return@PlatterListItem
+                            }
                             val link = n.link ?: return@PlatterListItem
                             val media = Regex("\\.(mp4|mkv|webm|m3u8|mov|mp3|m4a)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(link)
                             runCatching {
@@ -231,4 +252,46 @@ private fun sentTo(thisTv: Boolean, otherTvs: Int, phones: Int): String? {
         if (phones > 0) "$phones phone${if (phones == 1) "" else "s"}" else null,
     )
     return if (parts.isEmpty()) null else "Sent to " + parts.joinToString(" and ")
+}
+
+/** Whether this TV has the cameras connected (their live view can open here). */
+private fun camerasHere(): Boolean = com.woodruff.tvexplorer.nest.Nest.state.value.step == com.woodruff.tvexplorer.nest.NestStep.CONNECTED
+
+/** [camera] live, full screen, from Notifications (the doorbell's view: it shows the alert's picture while it connects). */
+private fun watchLive(context: android.content.Context, camera: String) {
+    runCatching { context.startActivity(com.woodruff.tvexplorer.player.DoorbellActivity.look(context, camera, "Notifications")) }
+}
+
+/**
+ * The family's Mac's picture of a camera's alert, again and larger than its card showed it (up to about one and a
+ * half times its size: it's 720 px at most), with which camera and when; Watch live opens that camera where this TV
+ * has the cameras connected.
+ */
+@Composable
+private fun AlertPictureDialog(n: Notice, canWatch: Boolean, onWatch: () -> Unit, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val picture by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, n.id) {
+        value = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            NoticePictures.file(context, n.id)?.let { f -> runCatching { android.graphics.BitmapFactory.decodeFile(f.path) }.getOrNull() }
+        }
+    }
+    val first = remember { FocusRequester() }
+    DialogFrame(n.title, onDismiss, width = 640) {
+        Text(listOf(n.body, Format.date(n.at)).filter { it.isNotBlank() }.joinToString(" · "), color = Palette.muted)
+        picture?.let { p ->
+            val aspect = (p.width.toFloat() / p.height.coerceAtLeast(1)).coerceIn(0.75f, 2f)
+            val high = minOf(300f, 592f / aspect)
+            androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth(), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                androidx.compose.foundation.Image(
+                    remember(p) { p.asImageBitmap() }, contentDescription = null, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.size((high * aspect).dp, high.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(16.dp)),
+                )
+            }
+        }
+        ButtonRow {
+            if (canWatch) TvButton(onClick = { onDismiss(); onWatch() }, modifier = Modifier.focusRequester(first)) { Text("Watch live") }
+            TvOutlinedButton(onClick = onDismiss, modifier = if (canWatch) Modifier else Modifier.focusRequester(first)) { Text("Close") }
+        }
+    }
+    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
 }

@@ -12,6 +12,7 @@ import androidx.core.app.NotificationCompat
 import com.woodruff.tvexplorer.R
 import com.woodruff.tvexplorer.nest.AlertPictures
 import com.woodruff.tvexplorer.nest.CameraAlert
+import com.woodruff.tvexplorer.nest.pictureFits
 import com.woodruff.tvexplorer.nest.Doorbell
 import com.woodruff.tvexplorer.nest.Shelved
 import com.woodruff.tvexplorer.nest.cardTakes
@@ -44,6 +45,8 @@ data class Notice(
     /** The alert [picture] was taken for and how good a picture of it the Mac said it is: a better one, or its own event's, takes its place. */
     val pictureFor: CameraAlert? = null,
     val pictureRank: Int = 0,
+    /** The camera its alert was about (Google's name for it), kept across restarts: OK on it in Notifications opens that camera. */
+    val camera: String? = null,
 ) {
     /** How long its pop-up stays: a doorbell long enough to get up and look. */
     val showMs: Long get() = if (chime == Chime.Sound.DOORBELL) 25_000 else 7_000
@@ -115,6 +118,7 @@ object Notices {
                         it.optLong("id"), runCatching { NoticeSource.valueOf(it.optString("src")) }.getOrDefault(NoticeSource.SYSTEM),
                         it.optString("title"), it.optString("body"), it.optLong("at"),
                         it.optString("link").ifEmpty { null }, it.optBoolean("read"),
+                        camera = it.optString("cam").ifEmpty { null },
                     )
                 }
             }
@@ -140,9 +144,11 @@ object Notices {
         load(context)
         val sound = chime.takeIf { source != NoticeSource.MAIL && !quiet }
         // [at]: when it happened, for one that's only kept long after (a camera alert Google delivered late).
-        val n = Notice(System.nanoTime(), source, title.take(200), body.take(2000), at ?: System.currentTimeMillis(), link, chime = sound, alert = alert)
+        val n = Notice(System.nanoTime(), source, title.take(200), body.take(2000), at ?: System.currentTimeMillis(), link, chime = sound, alert = alert, camera = alert?.camera)
         _items.update { (listOf(n) + it).take(MAX) }
         save(context)
+        // Its picture, when that came first: kept to be looked at again from Notifications.
+        if (alert != null) AlertPictures.shelved(alert)?.let { keepPicture(context, n, it) }
         if (!mayShow(context, n)) return n
         if (quiet) {
             // Woodruff's own banner while its main screen is in front; otherwise stored, unread, for
@@ -297,6 +303,8 @@ object Notices {
      */
     internal fun pictureCame(context: Context, p: Shelved<Bitmap>) {
         val app = context.applicationContext
+        // Kept for its notice (the newest it fits), card or no card: OK on that one in Notifications shows it again.
+        _items.value.firstOrNull { n -> n.alert?.let { pictureFits(p.alert, it) } == true }?.let { keepPicture(app, it, p) }
         synchronized(cards) {
             // In one step: a card dismissed at that very moment stays dismissed (read, then set, brought it back).
             _latest.update { n -> if (n != null && takes(n, p)) pictured(n, p) else n }
@@ -341,7 +349,13 @@ object Notices {
         if (_items.value.none { !it.read }) return
         _items.update { l -> l.map { it.copy(read = true) } }; save(context)
     }
-    fun clear(context: Context) { _items.value = emptyList(); save(context) }
+    fun clear(context: Context) { _items.value = emptyList(); save(context); NoticePictures.clear(context) }
+
+    /** [p] as it came, kept for [n] ([NoticePictures]: the last few camera notices'). */
+    private fun keepPicture(context: Context, n: Notice, p: Shelved<Bitmap>) {
+        val jpeg = p.jpeg ?: return
+        NoticePictures.keep(context, n.id, jpeg, p.rank) { pictureKeepers(_items.value) }
+    }
     /** Woodruff's own banner goes, if [which] says so of its notice (it's kept in Notifications all the same). */
     fun dismissLatest(which: (Notice) -> Boolean = { true }) { _latest.update { n -> if (n != null && which(n)) null else n } }
     val unread: Int get() = _items.value.count { !it.read }
@@ -403,7 +417,7 @@ object Notices {
         val arr = JSONArray()
         _items.value.forEach {
             arr.put(JSONObject().put("id", it.id).put("src", it.source.name).put("title", it.title).put("body", it.body)
-                .put("at", it.at).put("link", it.link ?: "").put("read", it.read))
+                .put("at", it.at).put("link", it.link ?: "").put("read", it.read).put("cam", it.camera ?: ""))
         }
         prefs(context).edit().putString("items", arr.toString()).apply()
     }
