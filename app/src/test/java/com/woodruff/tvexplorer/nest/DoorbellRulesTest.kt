@@ -324,6 +324,26 @@ class DoorbellRulesTest {
     private fun alerts(subscription: Boolean = true, cameras: Boolean = true, relaysOut: Boolean = false, from: String? = null, listening: DoorbellListening = DoorbellListening.Own) =
         doorbellAlerts(subscription, cameras, relaysOut, from, listening)
 
+    @Test fun aFamilyStillOnGooglesOwnTopicIsToldSo() {
+        assertTrue(onGooglesTopic("projects/sdm-prod/topics/enterprise-1a2b3c"))
+        assertTrue(onGooglesTopic(" projects/sdm-prod/topics/enterprise-1a2b3c "))
+        assertFalse(onGooglesTopic("projects/woodruff-home/topics/cameras"))
+        assertFalse(onGooglesTopic("projects/sdm-production/topics/x"))
+        assertFalse(onGooglesTopic(null))
+        assertFalse(onGooglesTopic(""))
+        // Listening works and nothing comes: it's said in place of "Watching", and wants attention.
+        for (l in listOf(DoorbellListening.Own, DoorbellListening.Shared, DoorbellListening.Idle)) {
+            val a = doorbellAlerts(subscription = true, camerasHere = true, relaysOut = false, relayFrom = null, listening = l, googlesTopic = true)
+            assertEquals(DoorbellAlerts.State.FAILING, a.state)
+            assertEquals("Google’s old topic", a.value)
+            assertTrue(a.about, a.about.startsWith("The family listens on Google’s own topic") && a.attention)
+        }
+        // What Google refused comes first; a TV that hears through another, or has nothing set up, says that.
+        assertEquals("Google refused", doorbellAlerts(true, true, false, null, DoorbellListening.Refused, googlesTopic = true).value)
+        assertEquals("Through Den", doorbellAlerts(true, false, false, "Den", DoorbellListening.Idle, googlesTopic = true).value)
+        assertEquals("Off", doorbellAlerts(false, false, false, null, DoorbellListening.Idle, googlesTopic = true).value)
+    }
+
     @Test fun aTvListeningOnItsOwnSaysWatching() {
         for (l in listOf(DoorbellListening.Own, DoorbellListening.Shared, DoorbellListening.Idle)) {
             val a = alerts(listening = l)

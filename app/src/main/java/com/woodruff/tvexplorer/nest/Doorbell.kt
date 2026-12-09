@@ -393,11 +393,18 @@ object Doorbell {
             relaysOut = TvLinks.linked.value.isNotEmpty(),
             relayFrom = relayFrom(app),
             listening = _listening.value,
+            googlesTopic = onGooglesTopic(keptTopic(app)),
         )
     }
 
+    /** The family's subscription's topic as last read from Google ([familyTopic]); null before that, or for another subscription. */
+    private fun keptTopic(app: Context): String? {
+        val p = prefs(app)
+        return p.getString(K_TOPIC, null)?.takeIf { it.isNotBlank() && p.getString(K_TOPIC_FOR, null) == subscription(app) }
+    }
+
     private fun setListening(app: Context, now: DoorbellListening) {
-        if (_listening.value == now && now != DoorbellListening.Idle) return
+        // The words are worked out again even when it listens as before: the topic may have been read since.
         _listening.value = now
         val words = alerts(app)
         _status.value = words.about.takeIf { words.attention }

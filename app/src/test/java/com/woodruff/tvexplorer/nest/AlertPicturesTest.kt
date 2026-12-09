@@ -93,6 +93,27 @@ class AlertPicturesTest {
         assertEquals(255, Color.alpha(picture.getPixel(picture.width / 2, picture.height / 2)))
     }
 
+    /**
+     * The family's Mac's message as it posts it (TVCameraPicture.send in blakew316/woodrufffamily), from the one
+     * fixture both TVs read: this file is the master, the LG's webos/tools/tests/fixtures holds a copy
+     * (nest-rules.js). Both shapes: an alert's, and a vehicle's, whose event and visit are sent as empty text.
+     */
+    @Test fun theMacsMessageIsReadAsTheLgReadsIt() {
+        val sent = JSONObject(javaClass.getResourceAsStream("/mac-camera-picture.json")!!.bufferedReader().readText())
+        val a = AlertPictures.request(sent.getJSONObject("alert"), now = 5)
+        assertEquals(CameraAlert("enterprises/p/devices/front-door", "person", "CjY5Y3VKaTZ-visit", "CiQA2vuxr-event", 1796800000123), a.alert)
+        assertEquals(listOf(true, 17, 1796799998000L), listOf(a.cropped, a.rank, a.taken))
+        assertEquals(listOf(644, 0xFF, 0xD8, 0xFF), listOf(a.jpeg.size) + a.jpeg.take(3).map { it.toInt() and 0xFF })
+        val v = AlertPictures.request(sent.getJSONObject("vehicle"), now = 5)
+        assertEquals(CameraAlert("enterprises/p/devices/driveway", "vehicle", null, null, 1796800060000), v.alert)
+        assertEquals(listOf(false, 4, 0L, 644), listOf(v.cropped, v.rank, v.taken, v.jpeg.size))
+        // One that doesn't say when it happened is taken to have now; a Mac too old to rank its picture ranks it 0.
+        val bare = JSONObject().put("camera", "enterprises/p/devices/front-door").put("kind", "person")
+            .put("picture", sent.getJSONObject("alert").getString("picture"))
+        val old = AlertPictures.request(bare, now = 77)
+        assertEquals(listOf(77L, 0, false), listOf(old.alert.at, old.rank, old.cropped))
+    }
+
     @Test fun aBodyThatIsntAPictureIsTurnedDown() {
         val cam = camera()
         fun status(body: JSONObject?, raw: ByteArray? = null) = post(body, raw).status

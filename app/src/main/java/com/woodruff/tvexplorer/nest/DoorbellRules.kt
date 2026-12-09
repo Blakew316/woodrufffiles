@@ -433,14 +433,26 @@ data class DoorbellAlerts(val state: State, val value: String, val about: String
 }
 
 /**
+ * Google's own event topics (one for each Device Access project). It stopped sending camera events to them on
+ * 30 November 2026: a family still listening on one hears nothing until it makes a topic in its own Google Cloud
+ * project and sets that in the Device Access console.
+ */
+internal const val GOOGLES_TOPICS = "projects/sdm-prod/topics/"
+
+/** Whether [topic] (the family's subscription's, as Google names it) is one of [GOOGLES_TOPICS]. */
+internal fun onGooglesTopic(topic: String?): Boolean = topic?.trim()?.startsWith(GOOGLES_TOPICS) == true
+
+/**
  * [DoorbellAlerts] from what this TV knows: whether the family's [subscription] reached it, whether
  * its cameras are connected ([camerasHere]), whether it passes alerts on to TVs linked to it
  * ([relaysOut]), which TV last passed one on to it ([relayFrom]: its name, blank for a TV too old to
- * say, null when none has), and what its own listener is doing.
+ * say, null when none has), what its own listener is doing, and whether the family's subscription is on one
+ * of Google's own topics ([googlesTopic], [onGooglesTopic]): listening works, and nothing comes.
  * Offline never changes it: the doorbell comes back by itself.
  */
 internal fun doorbellAlerts(
     subscription: Boolean, camerasHere: Boolean, relaysOut: Boolean, relayFrom: String?, listening: DoorbellListening,
+    googlesTopic: Boolean = false,
 ): DoorbellAlerts {
     val from = relayFrom?.ifBlank { null } ?: "another TV"
     val off = DoorbellAlerts(DoorbellAlerts.State.OFF, "Off", "Set it up in the phone app.")
@@ -454,7 +466,14 @@ internal fun doorbellAlerts(
             DoorbellListening.Stopped -> DoorbellAlerts(
                 DoorbellAlerts.State.OFF, "Not listening", "This TV listens for the doorbell once Woodruff is running and on the network.",
             )
-            else -> DoorbellAlerts(DoorbellAlerts.State.WATCHING, "Watching", "Doorbell presses pop up on this TV, even when the other TVs are off.")
+            else -> if (googlesTopic) {
+                DoorbellAlerts(
+                    DoorbellAlerts.State.FAILING, "Google’s old topic",
+                    "The family listens on Google’s own topic, which Google stopped sending camera events to on 30 November 2026. Make a topic in your Google Cloud project and set it in the Device Access console.",
+                )
+            } else {
+                DoorbellAlerts(DoorbellAlerts.State.WATCHING, "Watching", "Doorbell presses pop up on this TV, even when the other TVs are off.")
+            }
         }
         // Cameras here, but the family's subscription hasn't reached this TV (a TV that relays to it
         // runs an older Woodruff): it hears the doorbell through that TV meanwhile.

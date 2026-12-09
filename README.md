@@ -349,8 +349,10 @@ each TV screen and phone-app tab, light and dark (`gallery` job in the build wor
   cameras connected hear the doorbell through the TV linked to them, while that TV is on. If Google won't let a TV
   make its own subscription (the project doesn't allow it), the TV the subscription was entered on listens on the
   family's one and passes rings on. Settings → Advanced → *Doorbell alerts* says how this TV hears it: *Watching*,
-  *Through Living Room*, *Off*, *Not listening* (Woodruff not running yet, or waiting for the network), or what Google
-  refused. A TV that passes alerts to no other TV stops asking Google while it's in standby.
+  *Through Living Room*, *Off*, *Not listening* (Woodruff not running yet, or waiting for the network), what Google
+  refused, or *Google's old topic* (the family's subscription is still on one of Google's own topics, which Google
+  stopped sending camera events to on 30 November 2026: make a topic in your Google Cloud project and set it in the
+  Device Access console). A TV that passes alerts to no other TV stops asking Google while it's in standby.
 - **Notifications**: messages from the phone and new mail appear as a compact pop-up at the top right (who it's from,
   the title and the message), even over other apps once
   "Pop-ups over other apps" is allowed in Settings (also on Android 7 TVs, such as older Fire TV sticks). On a TV
