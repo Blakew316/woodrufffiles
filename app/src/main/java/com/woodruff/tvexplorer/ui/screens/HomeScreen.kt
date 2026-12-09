@@ -1166,7 +1166,9 @@ private fun GlancePanel(vm: MainViewModel, modifier: Modifier) {
         }
         notices.take(2).forEach { n ->
             val icon = when (n.source) { NoticeSource.PHONE -> Sym.PhoneIphone; NoticeSource.MAIL -> Sym.Email; NoticeSource.SYSTEM -> Sym.Notifications }
-            add(GlanceItem(icon, n.title, Format.date(n.at), !n.read) { vm.show(Screen.NOTIFICATIONS) })
+            // Its time today, its date before; a camera's alert says which camera first (glanceSub).
+            val at = if (android.text.format.DateUtils.isToday(n.at)) android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(n.at)) else Format.date(n.at)
+            add(GlanceItem(icon, n.title, com.woodruff.tvexplorer.notify.glanceSub(n, at), !n.read) { vm.show(Screen.NOTIFICATIONS) })
         }
         (notes.firstOrNull { it.pinned } ?: notes.firstOrNull())?.let { n ->
             val first = n.body.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()

@@ -656,8 +656,18 @@ private fun RailItem(label: String, icon: ImageVector, active: Boolean, platter:
 private fun NoticeBanner(modifier: Modifier, onOpen: () -> Unit) {
     // Collected here, so a notice coming or going redraws only this card.
     val notice by Notices.latest.collectAsStateWithLifecycle()
-    // 7 s from when it came: its picture coming later (the same notice, the same card) doesn't start them again.
-    LaunchedEffect(notice?.id) { if (notice != null) { delay(7000); Notices.dismissLatest() } }
+    // Its own time from when it came, as over other apps: 7 s, a doorbell's ring 25 s (it had 7 s here). Its picture
+    // coming later (the same notice, the same card) doesn't start that again, but gives it long enough to be looked at
+    // (cardLeftMs).
+    val shownAt = remember(notice?.id) { android.os.SystemClock.elapsedRealtime() }
+    LaunchedEffect(notice?.id, notice?.picture) {
+        val n = notice ?: return@LaunchedEffect
+        val now = android.os.SystemClock.elapsedRealtime()
+        // (One it came up with is no late picture.)
+        val pictureAt = now.takeIf { n.picture != null && now - shownAt > 250 }
+        delay(com.woodruff.tvexplorer.notify.cardLeftMs(shownAt, n.showMs, pictureAt, now))
+        Notices.dismissLatest { it.id == n.id }
+    }
     // The last one shown, so it's still there as it glides away (a new one replaces it at once).
     val kept = remember { Kept<com.woodruff.tvexplorer.notify.Notice>() }
     notice?.let { kept.value = it }

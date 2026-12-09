@@ -213,6 +213,11 @@ object Doorbell {
     /** When each camera last rang in this run of the app (this TV's clock), for "RANG AT 7:42 PM". */
     val ringTimes: StateFlow<Map<String, Long>> = _ringTimes.asStateFlow()
 
+    /** Each camera's name as its last ring said it (this TV's own for it, else the one a linked TV passed on with the ring). */
+    private val ringNames = ConcurrentHashMap<String, String>()
+    /** The name [camera]'s last ring came with, for a TV whose own camera list doesn't have it (the player's doorbell card). */
+    fun ringName(camera: String): String? = ringNames[camera]?.takeIf { it.isNotBlank() && it != "Doorbell" }
+
     private val _status = MutableStateFlow<String?>(null)
     /** What's wrong with this TV's doorbell alerts, when something a person can fix is (the phone shows it). */
     val status: StateFlow<String?> = _status.asStateFlow()
@@ -312,6 +317,8 @@ object Doorbell {
             Host.VIEW -> if (on) {
                 viewStartedAt = clock(); viewOpeningAt = 0L; views.incrementAndGet()
                 NoticeOverlay.hide { it.chime == Chime.Sound.DOORBELL }
+                // Woodruff's own banner for it too: it stays 25 s now, and was still there when the view closed.
+                Notices.dismissLatest { it.chime == Chime.Sound.DOORBELL }
             } else views.decrementAndGet()
             Host.SLIDESHOW -> if (on) slideshows.incrementAndGet() else slideshows.decrementAndGet()
             Host.SCREENSAVER -> dreaming = on
@@ -404,11 +411,12 @@ object Doorbell {
      * passed it on to this one. [label]: the camera's name as the sender knows it (this TV's own
      * camera list comes first). [event] (Nest's id for it) and [at] (when it happened, by Google's
      * clock when known) are how the family's Mac's picture of it finds its card ([AlertPictures]).
-     * Only the doorbell opens a camera.
+     * Only the doorbell opens a camera. [late]: Google delivered it long after it happened ([isLate]): it's
+     * kept in Notifications with when it happened, with no chime, no card and no camera, and isn't passed on.
      */
     fun ring(
         c: Context, camera: String, label: String, relay: Boolean, kind: String = "doorbell", session: String? = null, from: String? = null,
-        event: String? = null, at: Long? = null,
+        event: String? = null, at: Long? = null, late: Boolean = false,
     ) {
         if (kind !in KINDS) return
         val app = c.applicationContext
@@ -425,6 +433,14 @@ object Doorbell {
         val alert = cameraAlert(camera, kind, session, event, at?.takeIf { it > 0 } ?: now)
         // What happened, then which camera: "Person seen" / "Backyard" reads right for every name.
         val name = Nest.label(camera) ?: label.trim().ifEmpty { null }
+        if (late) {
+            // (Through isNews above all the same, so its visit can't ring later.)
+            val title = when (kind) { "person" -> "Person seen"; "motion" -> "Motion seen"; else -> "Someone’s at the door" }
+            val where = name ?: if (kind == "doorbell") "Doorbell" else SOME_CAMERA
+            Notices.post(app, NoticeSource.SYSTEM, title, where, quiet = true, popUp = false, at = alert.at)
+            Log.i("Doorbell", "$kind on ${name ?: camera} came ${(clock() - alert.at) / 1000} s late: kept, not announced")
+            return
+        }
         when (kind) {
             "person" -> Notices.post(app, NoticeSource.SYSTEM, "Person seen", name ?: SOME_CAMERA, alert = alert)
             "motion" -> Notices.post(app, NoticeSource.SYSTEM, "Motion seen", name ?: SOME_CAMERA, alert = alert)
@@ -474,6 +490,7 @@ object Doorbell {
     /** The doorbell [camera] ([name]) rang at [at] (this TV's clock): the chime, and its camera or its card ([alert]'s, for its picture). */
     private fun announce(app: Context, camera: String, name: String, at: Long, alert: CameraAlert) {
         _ringTimes.update { it + (camera to at) }
+        ringNames[camera] = name
         // The screen is off (a hub with linked TVs listens on in standby, and a TV asleep still answers a ring passed
         // on): kept, unread, with nothing on the dark screen, which used the ring up; announced as the screen comes on,
         // if that's soon (screenCameOn).
@@ -600,9 +617,13 @@ object Doorbell {
         }
     }
 
-    /** Cuts the pull waiting on Google now short: [pull] makes it again at once. */
+    /**
+     * Cuts the pull waiting on Google now short: [pull] makes it again at once. With none waiting, listening is
+     * between tries (waiting out an error, or Google's refusal): it looks again now ([nudge]) rather than at the end
+     * of that wait, in which the TV just turned on, or the network just back, heard nothing.
+     */
     private fun cutPullShort() {
-        val conn = inFlight.now() ?: return
+        val conn = inFlight.now() ?: run { nudge(); return }
         cutShort = true
         runCatching { conn.disconnect() }
     }
@@ -728,8 +749,8 @@ object Doorbell {
                 setListening(app, DoorbellListening.Failing("Subscription not found", "Google can’t find the doorbell’s subscription. Check its name in the phone app: Settings → Connections → Cameras."))
                 Next.After(FAILING_RETRY_MS)
             }
-            429 -> Next.After(60_000)
-            else -> Next.After(30_000)
+            // Google's own trouble (5xx, 408): tried again as when it can't be reached, not after a flat half minute.
+            else -> answerPauseMs(e.code)?.let { Next.After(it) } ?: Next.Offline
         }
     }
 
@@ -880,29 +901,28 @@ object Doorbell {
         // they're this TV's to announce, even if listening was restarted meanwhile (a long pull still waiting
         // when the phone saved the Cameras page, say).
         withContext(NonCancellable) {
-            val acks = JSONArray()
-            for (i in 0 until messages.length()) {
-                val m = messages.getJSONObject(i)
-                runCatching {
-                    m.optJSONObject("message")?.let {
-                        // When this TV began listening, on Google's clock: its answer's time, or this message's publishTime if later
-                        // (without the answer's time, none: the TV's clock stands in, as publishTime alone can't tell a backlog).
-                        val published = eventTime(it.optString("publishTime")) ?: 0L
-                        handle(app, it, sinceByGoogle(googleNow(google, published), listened, tvNow))
-                    }
-                }.onFailure { Log.w("Doorbell", "message: $it") }
-                acks.put(m.optString("ackId"))
-            }
-            runCatching { PubSub.acknowledge(token, target.name, acks) }.onFailure { Log.w("Doorbell", "acknowledge: ${it.message}") }
+            eachMessage(
+                messages,
+                show = {
+                    // When this TV began listening, on Google's clock: its answer's time, or this message's publishTime if later
+                    // (without the answer's time, none: the TV's clock stands in, as publishTime alone can't tell a backlog).
+                    val published = eventTime(it.optString("publishTime")) ?: 0L
+                    val byGoogle = googleNow(google, published)
+                    handle(app, it, sinceByGoogle(byGoogle, listened, tvNow), byGoogle)
+                },
+                acknowledge = { PubSub.acknowledge(token, target.name, it) },
+                failed = { Log.w("Doorbell", it) },
+            )
         }
         return Next.Now
     }
 
     /**
      * One message from Google: the one alert it shows ([messageAlert]), if it's news ([since]: when this TV
-     * began listening, on Google's clock). Its id is kept on disk once it's handled.
+     * began listening, on Google's clock). One Google delivered long after it happened ([google]: its time for this
+     * pull; [isLate]) is only kept. Its id is kept on disk once it's handled.
      */
-    private suspend fun handle(app: Context, message: JSONObject, since: Long) {
+    private suspend fun handle(app: Context, message: JSONObject, since: Long, google: Long) {
         val id = message.optString("messageId")
         if (!seenHere(app).add(id, System.currentTimeMillis())) return
         try {
@@ -915,7 +935,10 @@ object Doorbell {
                 }
             } ?: return
             if (isStale(event.at, since)) return
-            ring(app, event.camera, labelFor(event.camera).orEmpty(), relay = true, kind = event.kind, session = event.session, event = event.event, at = event.at)
+            ring(
+                app, event.camera, labelFor(event.camera).orEmpty(), relay = true, kind = event.kind, session = event.session,
+                event = event.event, at = event.at, late = isLate(event.at, google),
+            )
         } finally {
             // Written at once (commit, on this background thread; apply writes a moment later), before it's
             // acknowledged: a Woodruff stopped in between doesn't show it again when Google sends it again.

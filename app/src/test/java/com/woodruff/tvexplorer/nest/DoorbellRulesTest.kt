@@ -204,6 +204,34 @@ class DoorbellRulesTest {
         assertTrue((0..1_000).all { offlinePauseMs(it) <= 15_000 })
     }
 
+    @Test fun googlesOwnTroubleIsTriedAgainAsAnUnreachableGoogleIs() {
+        // null: the offline steps (5 s, 10 s, 15 s), and at once when the network is back or the screen comes on.
+        assertNull(answerPauseMs(500))
+        assertNull(answerPauseMs(502))
+        assertNull(answerPauseMs(503))
+        assertNull(answerPauseMs(504))
+        assertNull(answerPauseMs(408))
+        // Too many requests: a minute. Anything else nobody can fix by hand: half a minute.
+        assertEquals(60_000L, answerPauseMs(429))
+        assertEquals(30_000L, answerPauseMs(400))
+        assertEquals(30_000L, answerPauseMs(409))
+    }
+
+    @Test fun anAlertGoogleDeliversLongAfterItHappenedIsntAnnouncedAsNew() {
+        val google = 1_800_000_000_000L
+        // Delivered within two minutes of happening: announced.
+        assertFalse(isLate(google - 5_000, google))
+        assertFalse(isLate(google - 120_000, google))
+        // Over two minutes after (Google kept it while nothing could take it): kept, not announced.
+        assertTrue(isLate(google - 121_000, google))
+        assertTrue(isLate(google - 9 * 60_000, google))
+        // Only on Google's clock: without its time, or without the alert's, it's announced.
+        assertFalse(isLate(google - 9 * 60_000, 0))
+        assertFalse(isLate(null, google))
+        // An alert Google's clock puts just ahead of its own answer: not late.
+        assertFalse(isLate(google + 3_000, google))
+    }
+
     @Test fun aPullFromBeforeARestartNeverLetsGoOfTheOneWaitingNow() {
         val pulls = InFlight<String>()
         pulls.opened("old pull")

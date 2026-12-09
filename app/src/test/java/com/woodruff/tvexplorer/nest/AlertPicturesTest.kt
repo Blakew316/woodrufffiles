@@ -7,6 +7,7 @@ import android.os.Looper
 import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.woodruff.tvexplorer.notify.NoticeLook
 import com.woodruff.tvexplorer.notify.NoticeSource
 import com.woodruff.tvexplorer.notify.Notices
 import com.woodruff.tvexplorer.server.CompanionRoutes
@@ -31,7 +32,7 @@ import java.util.UUID
  * A camera alert's picture from the family's Mac (POST /api/camera-picture): taken at once, a body that
  * isn't one turned down, the picture decoded to its card's size and rounded, and the card of its alert
  * showing it, whether the picture came first or the card did. Real pictures (native graphics) on a
- * 1080p TV (xhdpi: a card's picture is 160 px high).
+ * 1080p TV (xhdpi: a card's picture is 240 px high).
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -82,9 +83,11 @@ class AlertPicturesTest {
         assertEquals(NanoHTTPD.Response.Status.OK, r.status)
         assertTrue(JSONObject(r.bodyText()).getBoolean("ok"))
         val picture = waitFor("the picture") { AlertPictures.forAlert(CameraAlert(cam, "person", "visit-a", "e-a", at)) }
-        // 80 dp high, 16:9 as the camera's picture is.
-        assertEquals(160, picture.height)
-        assertEquals(284, picture.width)
+        // As high as a card's picture is (NoticeLook.PICTURE_HEIGHT_DP, at this screen's two pixels a dp), 16:9 as
+        // the camera's picture is.
+        assertEquals(NoticeLook.PICTURE_HEIGHT_DP * 2, picture.height)
+        assertEquals(240, picture.height)
+        assertEquals(427, picture.width)
         // Its corners rounded: see-through at the very corner, the picture itself in the middle.
         assertEquals(0, Color.alpha(picture.getPixel(0, 0)))
         assertEquals(255, Color.alpha(picture.getPixel(picture.width / 2, picture.height / 2)))
@@ -130,7 +133,7 @@ class AlertPicturesTest {
         assertEquals(CameraAlert(cam, "doorbell", "visit-c", "e-press", at), Notices.items.value.first().alert)
         val card = Notices.latest.value
         assertEquals("Someone’s at the door", card?.title)
-        assertEquals(160, card?.picture?.height)
+        assertEquals(NoticeLook.PICTURE_HEIGHT_DP * 2, card?.picture?.height)
         Notices.dismissLatest()
     }
 

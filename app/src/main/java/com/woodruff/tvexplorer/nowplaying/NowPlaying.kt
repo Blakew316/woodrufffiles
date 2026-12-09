@@ -128,8 +128,8 @@ object NowPlaying {
     fun current(c: Context): Playing? = ownPlayer?.let { it.copy(can = ownCan(it, playerListens)) } ?: fromSessions(c)
 
     /**
-     * Whether this TV's screen is on the Apple TV ([showsAppleTv]): on the input named for it, or Woodruff on an
-     * Apple TV says it's on screen ([AppleTvScreen], at [now]) and this TV shows the input it showed as the Apple TV
+     * Whether this TV's screen is on Woodruff on the Apple TV ([showsAppleTv]): Woodruff on an Apple TV says it's on
+     * screen ([AppleTvScreen], at [now]) and this TV shows the input named for it, the input it showed as the Apple TV
      * said so, or nothing it can tell by. Without Notification access only the Apple TV's word counts. False while
      * Woodruff's own player is open.
      */
@@ -296,8 +296,10 @@ internal fun namedForAppleTv(p: Playing): Boolean {
 /**
  * Whether this TV's screen shows the Apple TV, from what Android's media sessions show here ([shows], the most recent
  * first; null when they can't be seen), what the Apple TVs say ([words], those that hold: [AppleTvScreen]) and the
- * input this TV has shown named for an Apple TV ([named], if any). The input named for it counts by itself. Otherwise
- * an Apple TV's word holds while this TV shows the Apple TV's input, or nothing it can tell by:
+ * input this TV has shown named for an Apple TV ([named], if any). On the input named for it, any Apple TV's word
+ * counts, and without one nothing is held: the input alone used to count, and with another app in front on the
+ * Apple TV (a film in its own app, its home screen) nobody showed the ring or the alert on that screen at all.
+ * Otherwise an Apple TV's word holds while this TV shows the Apple TV's input, or nothing it can tell by:
  *  - nothing to be seen (no Notification access, or nothing here says anything): the word stands;
  *  - an input playing: the one this TV showed as the word began ([AppleTvScreen.Word.input]), or any, if it was on an
  *    app of its own then ([AppleTvScreen.Word.onApp]); never another one than the input named for an Apple TV, nor
@@ -313,7 +315,7 @@ internal fun namedForAppleTv(p: Playing): Boolean {
  */
 internal fun showsAppleTv(shows: List<Playing>?, words: List<AppleTvScreen.Word>, named: Playing? = null): Boolean {
     val p = shows?.let(::shownOf)
-    if (isAppleTvInput(p)) return true
+    if (isAppleTvInput(p)) return words.isNotEmpty()
     if (words.isEmpty()) return false
     if (p == null) return true
     if (p.playing) {

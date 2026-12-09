@@ -84,6 +84,52 @@ internal fun eventTime(s: String?): Long? {
  */
 internal fun isStale(at: Long?, since: Long): Boolean = at != null && since - at > 90_000
 
+/** An alert Google delivers this long after it happened isn't announced as happening now ([isLate]). */
+internal const val LATE_ALERT_MS = 2 * 60_000L
+
+/**
+ * Whether an alert from [at] that Google delivered at [google] (its own time for that pull, [googleNow]; 0 when it
+ * didn't say) comes too late to announce: over two minutes after it happened, well past any normal delivery. Google
+ * keeps one it couldn't deliver for up to ten minutes, and it then chimed, popped up "Person seen", and a ring's
+ * opened the camera, as if someone were there now. It's kept in Notifications with when it happened instead: no chime,
+ * no card, no camera. Only on Google's clock, both times being Google's: judged by the TV's own (minutes fast after
+ * waking, on some) every alert of those minutes was dropped. Apart from [isStale], which is about when this TV began
+ * listening.
+ */
+internal fun isLate(at: Long?, google: Long): Boolean = at != null && google > 0 && google - at > LATE_ALERT_MS
+
+/**
+ * How long listening waits after Google answers a pull with [code], for the answers that aren't a person's to fix
+ * (401, 403 and 404 are told apart where they're handled): null for Google's own trouble (5xx, 408), tried again as
+ * an unreachable Google is, in 5 s, 10 s, then every 15 s ([offlinePauseMs]), and at once when the network comes back
+ * or the screen comes on (it was a flat half minute, in which a ring waited); a minute after "too many requests"
+ * (429: on a TV's own subscription, hardly ever); half a minute for anything else.
+ */
+internal fun answerPauseMs(code: Int): Long? = when {
+    code >= 500 || code == 408 -> null
+    code == 429 -> 60_000L
+    else -> 30_000L
+}
+
+/**
+ * One pull's [messages], each shown ([show], given its "message") and then all acknowledged together
+ * ([acknowledge], given their ackIds in order). Shown first: acknowledged first, an alert waited on that round trip
+ * to Google, and one Woodruff closed before showing was never sent again. One message going wrong ([failed] hears of
+ * it) doesn't keep the rest from showing, and is acknowledged all the same (sent again, it would go wrong again); an
+ * acknowledgement that fails is left (Google sends them again, and each is known by its id).
+ */
+internal suspend fun eachMessage(
+    messages: JSONArray, show: suspend (JSONObject) -> Unit, acknowledge: (JSONArray) -> Unit, failed: (String) -> Unit = {},
+) {
+    val acks = JSONArray()
+    for (i in 0 until messages.length()) {
+        val m = messages.optJSONObject(i) ?: continue
+        runCatching { m.optJSONObject("message")?.let { show(it) } }.onFailure { failed("message: $it") }
+        acks.put(m.optString("ackId"))
+    }
+    runCatching { acknowledge(acks) }.onFailure { failed("acknowledge: ${it.message}") }
+}
+
 /**
  * When this TV began listening as it is now, on Google's clock, the one its events' times are on:
  * [google] is Google's time when Pub/Sub answered with the message (the answer's own date, or the
@@ -281,8 +327,16 @@ internal fun ownSubscriptionBody(topic: String): JSONObject = JSONObject()
     .put("topic", topic)
     .put("ackDeadlineSeconds", 10)
     .put("messageRetentionDuration", "600s")
-    .put("expirationPolicy", JSONObject().put("ttl", "86400s"))
+    .put("expirationPolicy", JSONObject().put("ttl", OWN_UNUSED_TTL))
     .put("labels", JSONObject().put("made-by", "woodruff-family-tv"))
+
+/**
+ * How long a TV's own subscription lasts with nobody pulling it: a week. It was a day (Pub/Sub's least), and a TV in
+ * standby over a day came back to "not found": its first pull after waking went to making it again, and what rang
+ * in those seconds was lost. A removed TV's now lingers a week instead of a day, holding nothing (messages are kept
+ * ten minutes). One made before keeps its day until it's next made.
+ */
+internal const val OWN_UNUSED_TTL = "604800s"
 
 /**
  * Whether Google's answer [code] to making a TV's own subscription means it won't make one (not

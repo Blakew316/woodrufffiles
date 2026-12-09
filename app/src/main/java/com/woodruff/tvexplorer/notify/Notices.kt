@@ -14,7 +14,7 @@ import com.woodruff.tvexplorer.nest.AlertPictures
 import com.woodruff.tvexplorer.nest.CameraAlert
 import com.woodruff.tvexplorer.nest.Doorbell
 import com.woodruff.tvexplorer.nest.Shelved
-import com.woodruff.tvexplorer.nest.pictureFits
+import com.woodruff.tvexplorer.nest.cardTakes
 import com.woodruff.tvexplorer.nowplaying.NowPlaying
 import com.woodruff.tvexplorer.remote.TvScreen
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,9 +41,40 @@ data class Notice(
     val alert: CameraAlert? = null,
     /** That picture, on its card once it came (decoded and sized already); never on the Notifications list. */
     val picture: Bitmap? = null,
+    /** The alert [picture] was taken for and how good a picture of it the Mac said it is: a better one, or its own event's, takes its place. */
+    val pictureFor: CameraAlert? = null,
+    val pictureRank: Int = 0,
 ) {
     /** How long its pop-up stays: a doorbell long enough to get up and look. */
     val showMs: Long get() = if (chime == Chime.Sound.DOORBELL) 25_000 else 7_000
+}
+
+/** A card whose picture comes late stays this long from then, to be looked at, and this long in all at most. */
+/** The camera alerts' titles ([com.woodruff.tvexplorer.nest.Doorbell.ring]), which their notices are known by once kept. */
+internal val CAMERA_TITLES = setOf("Person seen", "Motion seen", "Someone’s at the door")
+
+/**
+ * A notice's second line on Home's At a glance: [whenText] (its time today, its date before), and for a camera's
+ * alert the camera in front of it ("Backyard · 7:42 PM"): the row said "Person seen" without saying where. Told by
+ * its words, as a notice's alert isn't kept across restarts.
+ */
+internal fun glanceSub(n: Notice, whenText: String): String =
+    if (n.source == NoticeSource.SYSTEM && n.title in CAMERA_TITLES && n.body.isNotBlank()) "${n.body} · $whenText" else whenText
+
+internal const val PICTURE_LOOK_MS = 6_000L
+internal const val PICTURE_LONGEST_MS = 13_000L
+
+/**
+ * How much longer, at [now], a card that came up at [shownAt] to stay [showMs] stays, its picture having come at
+ * [pictureAt] (null: it came with it, or none has): its own time, or, when its picture came late, long enough to
+ * look at it ([PICTURE_LOOK_MS] from then, [PICTURE_LONGEST_MS] in all at most). A picture that came with a second
+ * of a person card's 7 s left was gone before anyone saw it. A ring's 25 s is longer than both: as it was. All on
+ * one steady clock.
+ */
+internal fun cardLeftMs(shownAt: Long, showMs: Long, pictureAt: Long?, now: Long): Long {
+    val usual = shownAt + showMs
+    val end = if (pictureAt == null) usual else maxOf(usual, minOf(pictureAt + PICTURE_LOOK_MS, shownAt + PICTURE_LONGEST_MS))
+    return (end - now).coerceAtLeast(0L)
 }
 
 /**
@@ -104,11 +135,12 @@ object Notices {
      */
     fun post(
         context: Context, source: NoticeSource, title: String, body: String, link: String? = null, chime: Chime.Sound? = null,
-        quiet: Boolean = false, popUp: Boolean = true, alert: CameraAlert? = null,
+        quiet: Boolean = false, popUp: Boolean = true, alert: CameraAlert? = null, at: Long? = null,
     ): Notice {
         load(context)
         val sound = chime.takeIf { source != NoticeSource.MAIL && !quiet }
-        val n = Notice(System.nanoTime(), source, title.take(200), body.take(2000), System.currentTimeMillis(), link, chime = sound, alert = alert)
+        // [at]: when it happened, for one that's only kept long after (a camera alert Google delivered late).
+        val n = Notice(System.nanoTime(), source, title.take(200), body.take(2000), at ?: System.currentTimeMillis(), link, chime = sound, alert = alert)
         _items.update { (listOf(n) + it).take(MAX) }
         save(context)
         if (!mayShow(context, n)) return n
@@ -212,25 +244,33 @@ object Notices {
     internal fun withPicture(n: Notice): Notice {
         val alert = n.alert ?: return n
         if (n.picture != null) return n
-        return AlertPictures.forAlert(alert)?.let { n.copy(picture = it) } ?: n
+        return AlertPictures.shelved(alert)?.let { pictured(n, it) } ?: n
     }
 
-    /** Whether [n]'s card takes the picture [p]: one for its camera alert, when it has none yet. */
-    private fun takes(n: Notice, p: Shelved<Bitmap>): Boolean = n.picture == null && n.alert?.let { pictureFits(p.alert, it) } == true
+    /** [n] showing the picture [p]. */
+    private fun pictured(n: Notice, p: Shelved<Bitmap>): Notice = n.copy(picture = p.picture, pictureFor = p.alert, pictureRank = p.rank)
+
+    /** Whether [n]'s card takes the picture [p] ([cardTakes]): one for its camera alert when it has none yet, a better one of it, or its own event's. */
+    private fun takes(n: Notice, p: Shelved<Bitmap>): Boolean =
+        n.alert?.let { cardTakes(it, n.pictureFor.takeIf { _ -> n.picture != null }, n.pictureRank, p) } == true
 
     /**
      * A camera alert's picture came from the family's Mac ([AlertPictures]): the card up for that alert
-     * takes it in place, in Woodruff, over other apps or as the TV's notification. It's the same card:
-     * no second chime, and its time on screen still counts from when it came.
+     * takes it in place, in Woodruff, over other apps or as the TV's notification (a better one of the
+     * same alert in the first one's place). It's the same card: no second chime, and it stays long enough
+     * for a picture that came late to be looked at ([cardLeftMs]).
      */
     internal fun pictureCame(context: Context, p: Shelved<Bitmap>) {
         val app = context.applicationContext
         synchronized(cards) {
             // In one step: a card dismissed at that very moment stays dismissed (read, then set, brought it back).
-            _latest.update { n -> if (n != null && takes(n, p)) n.copy(picture = p.picture) else n }
-            trayCards.firstOrNull { takes(it, p) }?.let { n ->
-                trayCards.remove(n)
-                notify(app, n.copy(picture = p.picture), again = true)
+            _latest.update { n -> if (n != null && takes(n, p)) pictured(n, p) else n }
+            val at = trayCards.indexOfFirst { takes(it, p) }
+            if (at >= 0) {
+                // Kept on the list with its picture: a better one that follows goes in the same notification.
+                val shown = pictured(trayCards[at], p)
+                trayCards[at] = shown
+                notify(app, shown, again = true)
             }
         }
         NoticeOverlay.picture(p)
@@ -267,7 +307,8 @@ object Notices {
         _items.update { l -> l.map { it.copy(read = true) } }; save(context)
     }
     fun clear(context: Context) { _items.value = emptyList(); save(context) }
-    fun dismissLatest() { _latest.value = null }
+    /** Woodruff's own banner goes, if [which] says so of its notice (it's kept in Notifications all the same). */
+    fun dismissLatest(which: (Notice) -> Boolean = { true }) { _latest.update { n -> if (n != null && which(n)) null else n } }
     val unread: Int get() = _items.value.count { !it.read }
 
     /**
@@ -277,7 +318,8 @@ object Notices {
     internal fun systemNotification(context: Context, n: Notice) {
         synchronized(cards) {
             val shown = withPicture(n)
-            if (shown.alert != null && shown.picture == null) {
+            // Kept for its picture, and for a better one than the one it came with.
+            if (shown.alert != null) {
                 trayCards += shown
                 while (trayCards.size > 4) trayCards.removeAt(0)
             }

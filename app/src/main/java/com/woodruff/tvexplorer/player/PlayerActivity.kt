@@ -1612,7 +1612,9 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
     private var ringingCamera: String? = null
     /** The ring the card is up for, which the family's Mac's picture of it is matched to, and whether the card shows it. */
     private var ringingAlert: com.woodruff.tvexplorer.nest.CameraAlert? = null
-    private var doorbellPictured = false
+    /** The alert the card's picture was taken for (null: it shows none) and how good a picture of it it is. */
+    private var doorbellPictureFor: com.woodruff.tvexplorer.nest.CameraAlert? = null
+    private var doorbellPictureRank = 0
     private var doorbellJob: kotlinx.coroutines.Job? = null
     private val hideDoorbell = Runnable { dismissDoorbell() }
 
@@ -1624,8 +1626,12 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
     private fun showDoorbell(ring: com.woodruff.tvexplorer.nest.CameraAlert) {
         val camera = ring.camera
         val nest = com.woodruff.tvexplorer.nest.Nest.state.value
-        val canLook = nest.step == com.woodruff.tvexplorer.nest.NestStep.CONNECTED
-        val label = nest.cameras.firstOrNull { it.name == camera }?.label
+        // Its name: this TV's own for the camera, else the one the ring came with (a TV whose cameras aren't connected
+        // hears it from a linked TV, and its card said only "Someone's at the door"). "OK to look" only for a camera
+        // this TV can open: one of its own list.
+        val mine = nest.cameras.firstOrNull { it.name == camera }
+        val canLook = nest.step == com.woodruff.tvexplorer.nest.NestStep.CONNECTED && mine != null
+        val label = mine?.label ?: com.woodruff.tvexplorer.nest.Doorbell.ringName(camera)
         ringingCamera = camera.takeIf { canLook }
         val line = listOfNotNull(label, "OK to look".takeIf { canLook }).joinToString("  ·  ")
         // The news in bold, what to do in grey under it.
@@ -1642,9 +1648,10 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
         // The picture of this ring, when it came already (one from a ring before goes).
         ringingAlert = ring
         com.woodruff.tvexplorer.notify.clearNoticePicture(doorbellBox)
-        val picture = com.woodruff.tvexplorer.nest.AlertPictures.forAlert(ring)
-        picture?.let { com.woodruff.tvexplorer.notify.addNoticePicture(doorbellBox, it) }
-        doorbellPictured = picture != null
+        val picture = com.woodruff.tvexplorer.nest.AlertPictures.shelved(ring)
+        picture?.let { com.woodruff.tvexplorer.notify.addNoticePicture(doorbellBox, it.picture) }
+        doorbellPictureFor = picture?.alert
+        doorbellPictureRank = picture?.rank ?: 0
         ringing = true
         // Its OK is the card's ("OK to look"): a menu open as it rang would have taken it (Audio's
         // row chosen, the sound loaded again from Drive) and the camera opened only on a later OK.
@@ -1660,13 +1667,16 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
 
     /**
      * A camera alert's picture came ([com.woodruff.tvexplorer.nest.AlertPictures]): the doorbell's card up
-     * for that ring takes it before its words, the same card, its 20 s as they were.
+     * for that ring takes it before its words, the same card, its 20 s as they were (a better one of the
+     * same ring, or the ring's own in the place of the visit's earlier one: cardTakes).
      */
     private fun doorbellPictureCame(p: com.woodruff.tvexplorer.nest.Shelved<android.graphics.Bitmap>) {
         val ring = ringingAlert ?: return
-        if (!ringing || doorbellPictured || !com.woodruff.tvexplorer.nest.pictureFits(p.alert, ring)) return
+        if (!ringing || !com.woodruff.tvexplorer.nest.cardTakes(ring, doorbellPictureFor, doorbellPictureRank, p)) return
+        if (doorbellPictureFor != null) com.woodruff.tvexplorer.notify.clearNoticePicture(doorbellBox)
         com.woodruff.tvexplorer.notify.addNoticePicture(doorbellBox, p.picture)
-        doorbellPictured = true
+        doorbellPictureFor = p.alert
+        doorbellPictureRank = p.rank
     }
 
     /** [animate] false: gone at once (the player stopping). */

@@ -327,7 +327,11 @@ each TV screen and phone-app tab, light and dark (`gallery` job in the build wor
   on each TV that has them, so its sign-in includes Pub/Sub. Each TV with its cameras connected makes a subscription
   of its own on the same topic and listens on it, so the doorbell rings there even when the other TVs are off. That
   subscription is named after the family's, ending in "-tv-" and part of the TV's id; it keeps messages 10 minutes
-  and deletes itself after a day unused. Nothing pulls the family's subscription itself any more, and Google deletes a
+  and deletes itself after a week unused (a day, before: a TV in standby longer came back to none). An alert Google
+  delivers more than two minutes after it happened isn't announced as new: it's kept in Notifications at the time
+  it happened, with no chime, card or camera. When Google can't be reached, or answers with trouble of its own, the
+  TV asks again after 5 s, 10 s, then every 15 s, and at once when the network is back or the screen comes on.
+  Nothing pulls the family's subscription itself any more, and Google deletes a
   subscription unused for 31 days unless it's set never to expire: so pick *Never expire* when you make it (each TV
   also sets it so, where its sign-in may), and each TV keeps its topic in case it's gone anyway. TVs without the
   cameras connected hear the doorbell through the TV linked to them, while that TV is on. If Google won't let a TV
@@ -342,8 +346,9 @@ each TV screen and phone-app tab, light and dark (`gallery` job in the build wor
   announcements*; never for mail, never while the TV is asleep). While the TV's screen is on the Apple TV, the TV
   draws and chimes no camera or doorbell alert and no mail of its own over it, and takes one already up away:
   Woodruff on the Apple TV shows those itself. Announcements and messages from a phone still show. The TV knows from
-  its input's name ("Apple TV"), or from Woodruff on an Apple TV, which tells the TV it's plugged into that it's on
-  screen (`POST /api/appletv` with the pairing key, `{"on": true, "for": 25, "from": "<its id>", "name": "<its
+  Woodruff on an Apple TV, which tells the TV it's plugged into that it's on
+  screen (with another app in front on the Apple TV nothing says so, and the TV shows its own alerts over it, on the
+  input named "Apple TV" as on any other) (`POST /api/appletv` with the pairing key, `{"on": true, "for": 25, "from": "<its id>", "name": "<its
   name>"}` every 10 s or so, `{"on": false, "from": …}` when it leaves; each word lasts 5 to 60 s, each Apple TV's its
   own; a hub passes it on to a TV linked to it, `POST /api/tvs/appletv {"id": …}`, with that TV's link key). An
   Apple TV's word holds only while the TV shows the input it showed as the word began, or nothing it can tell by

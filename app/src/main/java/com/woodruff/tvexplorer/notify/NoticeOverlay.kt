@@ -8,6 +8,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -19,7 +20,7 @@ import androidx.core.content.res.ResourcesCompat
 import com.woodruff.tvexplorer.R
 import com.woodruff.tvexplorer.nest.Doorbell
 import com.woodruff.tvexplorer.nest.Shelved
-import com.woodruff.tvexplorer.nest.pictureFits
+import com.woodruff.tvexplorer.nest.cardTakes
 import com.woodruff.tvexplorer.player.GlidingCard
 import com.woodruff.tvexplorer.ui.motion.AppMotion
 import com.woodruff.tvexplorer.ui.motion.TvMotion
@@ -38,7 +39,8 @@ import com.woodruff.tvexplorer.ui.motion.TvMotion
  * once the card has glided out.
  *
  * A camera alert's card shows its picture from the family's Mac beside the words ([addNoticePicture]);
- * one that comes while the card is up is added to it there ([picture]), its time on screen as it was.
+ * one that comes while the card is up is added to it there ([picture]), and the card then stays long
+ * enough for it to be looked at.
  *
  * A doorbell ring's card keeps its 25 s: nothing but another ring takes its place (what comes meanwhile is kept in
  * Notifications), and it goes when the ring's camera comes on screen after all, or something else covers it
@@ -62,7 +64,11 @@ object NoticeOverlay {
      * as it shows, and its card's own glide when the window doesn't animate.
      */
     private class Shown(val wm: WindowManager, val root: View, val card: LinearLayout, val notice: Notice, val glide: GlidingCard?) {
-        var pictured = notice.picture != null
+        /** The alert its picture was taken for (null: it shows none) and how good a picture of it it is ([cardTakes]). */
+        var pictureFor = notice.pictureFor.takeIf { notice.picture != null }
+        var pictureRank = notice.pictureRank
+        /** When it came up (steady clock), for how long it stays once its picture comes ([cardLeftMs]). */
+        val shownAt = SystemClock.elapsedRealtime()
     }
 
     fun show(context: Context, notice: Notice) = main.post {
@@ -168,14 +174,22 @@ object NoticeOverlay {
 
     /**
      * A camera alert's picture came ([com.woodruff.tvexplorer.nest.AlertPictures]): the card up for that
-     * alert takes it beside its words, in place (its window grows to fit). Its time up stays as it was.
+     * alert takes it beside its words, in place (its window grows to fit), a better one of the same alert in
+     * the first one's place. A picture that came late is given time to be looked at ([cardLeftMs]: a ring's
+     * 25 s is as it was).
      */
     internal fun picture(p: Shelved<Bitmap>) = main.post {
         val s = current ?: return@post
         val alert = s.notice.alert ?: return@post
-        if (s.pictured || !pictureFits(p.alert, alert)) return@post
-        s.pictured = true
+        if (!cardTakes(alert, s.pictureFor, s.pictureRank, p)) return@post
+        if (s.pictureFor != null) clearNoticePicture(s.card)
+        s.pictureFor = p.alert
+        s.pictureRank = p.rank
         addNoticePicture(s.card, p.picture)
+        val away = dismiss ?: return@post
+        val now = SystemClock.elapsedRealtime()
+        main.removeCallbacks(away)
+        main.postDelayed(away, cardLeftMs(s.shownAt, s.notice.showMs, now, now))
     }
 
     /** Spaces this text's lines [lineSp] apart, as the in-app card does (for its [sizeSp] text). */

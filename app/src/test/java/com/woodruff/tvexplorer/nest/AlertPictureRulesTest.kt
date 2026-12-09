@@ -122,6 +122,45 @@ class AlertPictureRulesTest {
         assertEquals(2, shelf.count(1_200L))
     }
 
+    @Test fun aBetterPictureOfTheSameEventTakesTheFirstOnesPlace() {
+        // The Mac's first picture (the camera's whole view), then its close-up of the same event: a higher rank.
+        val shelf = PictureShelf<String>()
+        assertTrue(shelf.add(Shelved(alert(), false, 1_000L, "whole view", rank = 2), 1_000L))
+        assertTrue(shelf.add(Shelved(alert(), true, 4_000L, "close-up", rank = 5), 4_000L))
+        assertEquals("close-up", shelf.find(alert(), 4_000L)?.picture)
+        assertEquals(1, shelf.count(4_000L))
+        // A worse one after it (out of order, or passed on by a linked TV) changes nothing.
+        assertFalse(shelf.add(Shelved(alert(), false, 4_500L, "whole view again", rank = 2), 4_500L))
+        assertFalse(shelf.add(Shelved(alert(), true, 4_600L, "close-up passed on", rank = 5), 4_600L))
+        assertEquals("close-up", shelf.find(alert(), 4_600L)?.picture)
+    }
+
+    @Test fun aCardWithoutAPictureTakesTheOneThatFits() {
+        val card = alert()
+        assertTrue(cardTakes(card, null, 0, Shelved(alert(), true, 0L, "p")))
+        assertFalse(cardTakes(card, null, 0, Shelved(alert(camera = yard, session = "visit-2", event = "e-2"), true, 0L, "p")))
+    }
+
+    @Test fun aCardWithAPictureTakesOnlyABetterOneOfTheSameEvent() {
+        val card = alert()
+        // Showing the first picture of its event, at rank 2: the close-up (5) replaces it; the same again doesn't.
+        assertTrue(cardTakes(card, alert(), 2, Shelved(alert(), true, 0L, "p", rank = 5)))
+        assertFalse(cardTakes(card, alert(), 2, Shelved(alert(), false, 0L, "p", rank = 2)))
+        assertFalse(cardTakes(card, alert(), 5, Shelved(alert(), false, 0L, "p", rank = 2)))
+    }
+
+    @Test fun aCardShowingAnotherEventsPictureTakesItsOwnEventsWhenItComes() {
+        // The ring's card went up with the picture of the person seen a moment before (the same visit); the
+        // picture of the press itself then comes.
+        val ring = alert(event = "e-press")
+        val person = alert(kind = "person", event = "e-person")
+        assertTrue(cardTakes(ring, person, 9, Shelved(alert(event = "e-press"), false, 0L, "p", rank = 0)))
+        // Another picture of the visit that is neither's: no.
+        assertFalse(cardTakes(ring, person, 0, Shelved(alert(kind = "motion", event = "e-motion"), true, 0L, "p", rank = 9)))
+        // Showing its own event's already: only a better one.
+        assertFalse(cardTakes(ring, ring, 3, Shelved(person, true, 0L, "p", rank = 9)))
+    }
+
     @Test fun picturesAreOneByTheirEventElseTheirVisitAndCameraElseTheirCameraKindAndMoment() {
         assertTrue(samePicture(alert(), alert(kind = "person", at = t + 5_000)))
         assertFalse(samePicture(alert(), alert(event = "e-2")))
@@ -149,12 +188,12 @@ class AlertPictureRulesTest {
     // ---- Its size on a card -------------------------------------------------------------------------
 
     @Test fun aPictureIsAsWideAsItIsAtItsCardsHeightSquareTo16By9() {
-        val h = 160 // 80 dp on a 1080p screen
-        assertEquals(PictureSize(284, 160), pictureBox(720, 405, h)) // a camera's whole picture
-        assertEquals(PictureSize(213, 160), pictureBox(720, 540, h)) // a close-up, 4:3
-        assertEquals(PictureSize(160, 160), pictureBox(540, 540, h)) // a square close-up
-        assertEquals(PictureSize(160, 160), pictureBox(405, 720, h)) // narrower than square: square
-        assertEquals(PictureSize(284, 160), pictureBox(1000, 300, h)) // wider than 16:9: 16:9
+        val h = 240 // 120 dp on a 1080p screen
+        assertEquals(PictureSize(427, 240), pictureBox(720, 405, h)) // a camera's whole picture
+        assertEquals(PictureSize(320, 240), pictureBox(720, 540, h)) // a close-up, 4:3
+        assertEquals(PictureSize(240, 240), pictureBox(540, 540, h)) // a square close-up
+        assertEquals(PictureSize(240, 240), pictureBox(405, 720, h)) // narrower than square: square
+        assertEquals(PictureSize(427, 240), pictureBox(1000, 300, h)) // wider than 16:9: 16:9
     }
 
     @Test fun onlyAPictureNarrowerThanSquareOrWiderThan16By9IsCut() {

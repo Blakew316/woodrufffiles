@@ -43,8 +43,8 @@ object AlertPictures {
     /** Each picture once it's ready (and kept): a card already up takes it if it's its own ([pictureFits]). */
     internal val arrivals: SharedFlow<Shelved<Bitmap>> = _arrivals.asSharedFlow()
 
-    /** What a POST /api/camera-picture says: the alert it was taken for, whether it's a close-up, and the JPEG. */
-    internal class Request(val alert: CameraAlert, val cropped: Boolean, val jpeg: ByteArray)
+    /** What a POST /api/camera-picture says: the alert it was taken for, whether it's a close-up, the JPEG, how good a picture of that alert it is and when it was taken. */
+    internal class Request(val alert: CameraAlert, val cropped: Boolean, val jpeg: ByteArray, val rank: Int = 0, val taken: Long = 0L)
 
     /** [body] as a picture for an alert ([now]: when one that doesn't say when it happened is taken to have); IllegalArgumentException (a 400) when it isn't one. */
     internal fun request(body: JSONObject, now: Long = System.currentTimeMillis()): Request {
@@ -53,7 +53,10 @@ object AlertPictures {
         require(camera.isNotEmpty()) { "Which camera is it from?" }
         val jpeg = jpeg(text("picture")) ?: throw IllegalArgumentException("The picture isn’t a JPEG")
         val at = body.optLong("at").takeIf { it > 0 } ?: now
-        return Request(cameraAlert(camera, text("kind"), text("session"), text("event"), at), body.optBoolean("cropped"), jpeg)
+        return Request(
+            cameraAlert(camera, text("kind"), text("session"), text("event"), at), body.optBoolean("cropped"), jpeg,
+            rank = body.optInt("rank", 0).coerceIn(0, 1_000), taken = body.optLong("taken").coerceAtLeast(0),
+        )
     }
 
     /**
@@ -72,9 +75,10 @@ object AlertPictures {
             val bitmap = runCatching { decode(app, r.jpeg) }.onFailure { Log.w("AlertPictures", "couldn’t decode a picture: $it") }.getOrNull()
                 ?: return@launch
             val got = SystemClock.elapsedRealtime()
-            val item = Shelved(r.alert, r.cropped, got, bitmap)
+            val item = Shelved(r.alert, r.cropped, got, bitmap, r.rank, r.jpeg, r.taken)
             // Kept first, then given to the cards up: a card that comes up meanwhile finds it here. One kept
-            // already (from the Mac and from a linked TV) isn't kept or given again.
+            // already (from the Mac and from a linked TV) isn't kept or given again; a better one of the same
+            // alert is kept in its place, and the cards showing the first take it.
             if (!shelf.add(item, got)) return@launch
             Notices.pictureCame(app, item)
             _arrivals.tryEmit(item)
@@ -82,7 +86,26 @@ object AlertPictures {
     }
 
     /** The picture [alert]'s card shows, if its came in the last 3 minutes (decoded, sized and rounded: drawn as it is). */
-    fun forAlert(alert: CameraAlert): Bitmap? = shelf.find(alert, SystemClock.elapsedRealtime())?.picture
+    fun forAlert(alert: CameraAlert): Bitmap? = shelved(alert)?.picture
+
+    /** That picture with what's known of it (the alert it was taken for, how good it is). */
+    internal fun shelved(alert: CameraAlert): Shelved<Bitmap>? = shelf.find(alert, SystemClock.elapsedRealtime())
+
+    /**
+     * The picture of [camera]'s last alert as it came (at most 720 px), for the doorbell's view to show while the
+     * camera connects: the one for [alert] when given, else the newest of that camera's from the last 3 minutes.
+     * Null when none came, or it can't be read. Decoded here, each time: call it off the main thread.
+     */
+    internal fun large(camera: String, alert: CameraAlert? = null): Large? {
+        val now = SystemClock.elapsedRealtime()
+        val item = alert?.let { shelf.find(it, now) } ?: shelf.newest(camera, now) ?: return null
+        val jpeg = item.jpeg ?: return null
+        val bitmap = runCatching { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) }.getOrNull() ?: return null
+        return Large(bitmap, item.alert, item.taken)
+    }
+
+    /** A picture as it came ([large]): the alert it was taken for, and when it was taken (0: not said). */
+    internal class Large(val bitmap: Bitmap, val alert: CameraAlert, val taken: Long)
 
     /** [text]'s JPEG: base64 (a data address's prefix allowed); null when it isn't one. */
     private fun jpeg(text: String): ByteArray? {

@@ -1,6 +1,9 @@
 package com.woodruff.tvexplorer.nest
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -72,11 +75,50 @@ class DoorbellEventsTest {
         assertEquals(listOf(CameraEvent(door, "motion", null, 1_793_043_725_000L)), bare)
     }
 
-    @Test fun aTvsOwnSubscriptionKeepsTenMinutesAndGoesAfterADayUnused() {
+    // ---- One pull's messages --------------------------------------------------------------------
+
+    private fun pulled(vararg ids: String) = JSONArray().apply {
+        ids.forEach { put(JSONObject().put("ackId", "ack-$it").put("message", JSONObject().put("messageId", it))) }
+    }
+
+    @Test fun everyMessageIsShownBeforeAnyIsAcknowledged() = runBlocking {
+        val did = mutableListOf<String>()
+        eachMessage(pulled("a", "b"), show = { did += "show " + it.getString("messageId") }, acknowledge = { did += "ack $it" })
+        assertEquals(listOf("show a", "show b", "ack [\"ack-a\",\"ack-b\"]"), did)
+    }
+
+    @Test fun oneMessageGoingWrongDoesntKeepTheRestFromShowingAndIsStillAcknowledged() = runBlocking {
+        val shown = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        var acks = JSONArray()
+        eachMessage(
+            pulled("a", "bad", "c"),
+            show = {
+                if (it.getString("messageId") == "bad") error("unreadable")
+                shown += it.getString("messageId")
+            },
+            acknowledge = { acks = it },
+            failed = { failed += it },
+        )
+        assertEquals(listOf("a", "c"), shown)
+        assertEquals(3, acks.length())
+        assertEquals(1, failed.size)
+    }
+
+    @Test fun anAcknowledgementThatFailsIsLeftForGoogleToSendAgain() = runBlocking {
+        val shown = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        eachMessage(pulled("a"), show = { shown += it.getString("messageId") }, acknowledge = { error("no network") }, failed = { failed += it })
+        assertEquals(listOf("a"), shown)
+        assertEquals(listOf("acknowledge: no network"), failed)
+    }
+
+    @Test fun aTvsOwnSubscriptionKeepsTenMinutesAndGoesAfterAWeekUnused() {
         val body = ownSubscriptionBody("projects/home-123/topics/doorbell")
         assertEquals("projects/home-123/topics/doorbell", body.getString("topic"))
         assertEquals("600s", body.getString("messageRetentionDuration"))
-        assertEquals("86400s", body.getJSONObject("expirationPolicy").getString("ttl"))
+        // A week: at a day, a TV in standby over a day came back to "not found" and lost what rang as it made another.
+        assertEquals("604800s", body.getJSONObject("expirationPolicy").getString("ttl"))
         assertEquals("woodruff-family-tv", body.getJSONObject("labels").getString("made-by"))
     }
 

@@ -53,9 +53,29 @@ internal fun samePicture(a: CameraAlert, b: CameraAlert): Boolean = when {
 
 /**
  * A picture waiting for its alert: the alert it was taken for, whether it's cut to who or what was seen
- * ([cropped]), when it came ([got], ms by this TV's clock) and the picture itself.
+ * ([cropped]), when it came ([got], ms by this TV's clock) and the picture itself. [rank]: how good a
+ * picture of that alert the Mac says it is (0 from a Mac too old to say): a better one that follows takes
+ * its place. [jpeg]: the picture as it came, for the doorbell's view, which shows it larger than a card
+ * does. [taken]: when the picture itself was taken (ms since 1970; 0 when the Mac doesn't say).
  */
-internal class Shelved<T>(val alert: CameraAlert, val cropped: Boolean, val got: Long, val picture: T)
+internal class Shelved<T>(
+    val alert: CameraAlert, val cropped: Boolean, val got: Long, val picture: T,
+    val rank: Int = 0, val jpeg: ByteArray? = null, val taken: Long = 0L,
+)
+
+/**
+ * Whether a card for [alert] takes the picture [p], showing now the one taken for [shownFor] at [shownRank]
+ * (null: it shows none): one that fits it ([pictureFits]), when it has none; or the same picture again,
+ * better (the Mac's later, sharper one: the same one passed on by a linked TV isn't); or one taken for the
+ * card's own event when the one it shows was taken for another event of the same visit (a ring's card that
+ * came up with the picture of the person seen a moment before).
+ */
+internal fun cardTakes(alert: CameraAlert, shownFor: CameraAlert?, shownRank: Int, p: Shelved<*>): Boolean {
+    if (!pictureFits(p.alert, alert)) return false
+    if (shownFor == null) return true
+    if (samePicture(shownFor, p.alert)) return p.rank > shownRank
+    return alert.event != null && p.alert.event == alert.event && shownFor.event != alert.event
+}
 
 /**
  * Of [pictures], the one [alert]'s card shows: of those that fit it ([pictureFits]), the one taken for its
@@ -77,11 +97,19 @@ internal fun <T> bestPicture(alert: CameraAlert, pictures: Collection<Shelved<T>
 internal class PictureShelf<T>(private val max: Int = PICTURE_MAX, private val keepMs: Long = PICTURE_KEEP_MS) {
     private val items = ArrayList<Shelved<T>>()
 
-    /** Keeps [item], unless it's kept already ([samePicture]): true when it's kept now. [now] is this TV's clock, as [Shelved.got] is. */
+    /**
+     * Keeps [item], unless it's kept already ([samePicture]) and no better ([Shelved.rank]): true when it's kept
+     * now (a better one in the place of the one kept). [now] is this TV's clock, as [Shelved.got] is.
+     */
     @Synchronized
     fun add(item: Shelved<T>, now: Long): Boolean {
         prune(now)
-        if (items.any { samePicture(it.alert, item.alert) }) return false
+        val at = items.indexOfFirst { samePicture(it.alert, item.alert) }
+        if (at >= 0) {
+            if (item.rank <= items[at].rank) return false
+            items[at] = item
+            return true
+        }
         items += item
         while (items.size > max) items.removeAt(0)
         return true
@@ -92,6 +120,13 @@ internal class PictureShelf<T>(private val max: Int = PICTURE_MAX, private val k
     fun find(alert: CameraAlert, now: Long): Shelved<T>? {
         prune(now)
         return bestPicture(alert, items)
+    }
+
+    /** The newest picture of [camera] kept at [now], whatever alert it was taken for. */
+    @Synchronized
+    fun newest(camera: String, now: Long): Shelved<T>? {
+        prune(now)
+        return items.filter { it.alert.camera == camera }.maxByOrNull { it.got }
     }
 
     /** How many wait at [now]. */

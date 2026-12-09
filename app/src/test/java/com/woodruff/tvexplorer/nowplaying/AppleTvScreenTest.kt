@@ -102,9 +102,11 @@ class AppleTvScreenTest {
         assertEquals(1, AppleTvScreen.words(10_000).size)
     }
 
-    @Test fun theInputNamedForTheAppleTvCountsByItself() {
-        assertTrue(showsAppleTv(listOf(named), emptyList()))
+    @Test fun onTheInputNamedForTheAppleTvAnyAppleTvsWordCounts() {
         assertTrue(showsAppleTv(listOf(named), began(null)))
+        // With no word, Woodruff isn't the app on the Apple TV (a film in another app there, its home screen): this
+        // TV shows the ring and the alert itself, or nobody does on that screen.
+        assertFalse(showsAppleTv(listOf(named), emptyList()))
         // Left behind (no longer playing), it's no longer on screen.
         assertFalse(showsAppleTv(listOf(named.copy(playing = false)), emptyList()))
     }
