@@ -147,8 +147,10 @@ object Doorbell {
         edit.apply()
     }
 
-    /** The alert kinds there are; anything else (e.g. from a linked TV) is ignored. */
+    /** The alert kinds a ring comes with; anything else (e.g. from a linked TV) is ignored. */
     val KINDS = setOf("doorbell", "person", "motion")
+    /** Those, and a vehicle the family's Mac saw ([vehicle]): the kinds a visit keeps as shown ([Visits]). */
+    internal val SHOWN_KINDS = KINDS + VEHICLE
 
     /**
      * One pop-up per camera and kind every 2 minutes (30 s for the doorbell) for events that don't say
@@ -457,6 +459,27 @@ object Doorbell {
             val me = TvLinks.name(app)
             TvLinks.forEachLinked(app) { TvLinks.doorbell(it, camera, name.orEmpty(), kind, session, me, alert.event, alert.at) }
         }
+    }
+
+    /**
+     * The family's Mac saw a vehicle ([alert], from its picture of it: [AlertPictures]; [label]: the camera's name as
+     * the Mac knows it): a "Vehicle seen" card here, as a person's, once for each (the pause every alert without a
+     * visit has: [isNews]). Only where this TV shows camera alerts at all ([vehicleCard]); one that came long after
+     * is only kept. It isn't passed on as a ring is: the picture itself goes to the linked TVs, and each shows its own.
+     */
+    internal fun vehicle(c: Context, alert: CameraAlert, label: String) {
+        val app = c.applicationContext
+        val now = clock()
+        val does = vehicleCard(alertsOn = alerts(app).state != DoorbellAlerts.State.OFF, at = alert.at, now = now)
+        if (does == VehicleCard.NONE) return
+        if (!isNews(app, alert.camera, alert.session, VEHICLE, now)) return
+        val name = Nest.label(alert.camera) ?: label.trim().ifEmpty { null }
+        if (does == VehicleCard.KEPT) {
+            Notices.post(app, NoticeSource.SYSTEM, "Vehicle seen", name ?: SOME_CAMERA, quiet = true, popUp = false, at = alert.at)
+            Log.i("Doorbell", "vehicle on ${name ?: alert.camera} came ${(now - alert.at) / 1000} s late: kept, not announced")
+            return
+        }
+        Notices.post(app, NoticeSource.SYSTEM, "Vehicle seen", name ?: SOME_CAMERA, alert = alert)
     }
 
     /**

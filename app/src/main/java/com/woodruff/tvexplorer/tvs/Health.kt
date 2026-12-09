@@ -436,9 +436,9 @@ internal const val UPDATES_ABOUT = "Updates install by themselves when nobody is
 
 internal fun permissionDetail(tv: String) = "Woodruff needs this to install its own updates. In $tv’s settings, allow Woodruff Family under Install unknown apps."
 /** The "Pop-ups over other apps" row's about text. */
-internal fun popUpsDetail(tv: String) = "Woodruff needs this to open again where it was after an update. On $tv: Settings → Advanced → Pop-ups over other apps."
-/** What to do when Woodruff can't open again after an update, for its attention item (the phone shows it under the item). */
-internal fun popUpsFix(tv: String) = "On $tv, open Settings → Advanced and turn on Pop-ups over other apps."
+internal fun popUpsDetail(tv: String) = "Woodruff needs this to show a camera alert over another app, and to open again where it was after an update. On $tv: Settings → Advanced → Pop-ups over other apps."
+/** What to do when alerts can't show over other apps, for its attention item (the phone shows it under the item). */
+internal fun popUpsFix(tv: String) = "A camera alert or the doorbell shows only while Woodruff is on screen, and Woodruff doesn’t open again after an update. On $tv, open Settings → Advanced and turn on Pop-ups over other apps."
 internal fun spaceDetail(tv: String) = "Updates and saved posters need room. Free some in Storage & apps on $tv."
 /** The about text of "progress isn't shared with the family": where [tv] signs in to Google Drive again. */
 internal fun shareDetail(tv: String) = "Sign in to Google Drive again and leave every box ticked. On $tv: Settings → Accounts."
@@ -572,11 +572,11 @@ fun buildHealth(f: HealthFacts, clock: HealthClock): HealthReport {
     // broadcast, in the background) only when it may show pop-ups over other apps. Without that, an update
     // that installs by itself leaves the TV on its home screen instead of where Woodruff was.
     val popUps = f.popUpsAllowed?.takeIf { f.sdk >= 29 }
-    // Not a warning any more: on some TVs Android's page for it opens and closes at once, so it can't be fixed there.
-    // Without it Woodruff doesn't reopen after an update, and over other apps a notice (a camera alert, the doorbell)
-    // is an Android notification, not a card; over Woodruff's own screens the card is drawn in their window
-    // (Notices.cardPlace). Settings → Advanced still shows it.
-    val noPopUps = false
+    // A warning on every TV that can fix it (one Android counts as low on memory is never asked: HealthSource): without
+    // it a camera alert or the doorbell over another app is an Android notification, which a TV shows nowhere, so
+    // the alert is lost there; over Woodruff's own screens the card is drawn in their window (Notices.cardPlace).
+    val noPopUps = popUps == false
+    if (noPopUps) items += HealthItem("alerts.popUps", "alerts can’t show over other apps", popUpsFix(tv), "none")
 
     // Rules 3 and 4: crashes and Android's reasons in the last 7 days (one item each, the latest).
     val week = now - 7 * DAY

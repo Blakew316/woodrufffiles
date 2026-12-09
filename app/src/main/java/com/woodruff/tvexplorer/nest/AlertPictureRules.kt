@@ -18,6 +18,33 @@ data class CameraAlert(val camera: String, val kind: String, val session: String
 internal fun cameraAlert(camera: String, kind: String, session: String?, event: String?, at: Long): CameraAlert =
     CameraAlert(camera.trim(), kind.trim(), cleanSession(session), cleanSession(event), at)
 
+/**
+ * The kind of a vehicle the family's Mac saw on a camera's stream (Vehicle Alerts, on the Mac): Google sends no event
+ * for one, so the Mac's picture of it is all a TV hears, and its card goes up from that.
+ */
+internal const val VEHICLE = "vehicle"
+
+/** What a vehicle's picture from the family's Mac does on a TV ([vehicleCard]). */
+internal enum class VehicleCard {
+    /** A "Vehicle seen" card, as a person's. */
+    SHOWN,
+    /** Kept in Notifications with when it happened, with no card and no chime: it came long after ([LATE_ALERT_MS]). */
+    KEPT,
+    /** Nothing: this TV shows no camera alerts. */
+    NONE,
+}
+
+/**
+ * What the picture of a vehicle seen at [at] (the Mac's clock) does on a TV at [now] (its own): a card where camera
+ * alerts are on ([alertsOn]: the TV listens itself or hears them through another), unless it came over two minutes
+ * after, which is only kept, as an event Google delivers late is. One that doesn't say when (0) happened now.
+ */
+internal fun vehicleCard(alertsOn: Boolean, at: Long, now: Long): VehicleCard = when {
+    !alertsOn -> VehicleCard.NONE
+    at > 0 && now - at > LATE_ALERT_MS -> VehicleCard.KEPT
+    else -> VehicleCard.SHOWN
+}
+
 /** How long a picture waits for its alert's card, and how many wait at most (the oldest go first). */
 internal const val PICTURE_KEEP_MS = 3 * 60_000L
 internal const val PICTURE_MAX = 10

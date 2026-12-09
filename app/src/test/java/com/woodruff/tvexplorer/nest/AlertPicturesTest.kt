@@ -107,11 +107,46 @@ class AlertPicturesTest {
         val v = AlertPictures.request(sent.getJSONObject("vehicle"), now = 5)
         assertEquals(CameraAlert("enterprises/p/devices/driveway", "vehicle", null, null, 1796800060000), v.alert)
         assertEquals(listOf(false, 4, 0L, 644), listOf(v.cropped, v.rank, v.taken, v.jpeg.size))
+        // The camera's name as the Mac knows it: a vehicle's card has no other (a TV without that camera in its list).
+        assertEquals(listOf("Front Door", "Driveway"), listOf(a.name, v.name))
         // One that doesn't say when it happened is taken to have now; a Mac too old to rank its picture ranks it 0.
         val bare = JSONObject().put("camera", "enterprises/p/devices/front-door").put("kind", "person")
             .put("picture", sent.getJSONObject("alert").getString("picture"))
         val old = AlertPictures.request(bare, now = 77)
         assertEquals(listOf(77L, 0, false), listOf(old.alert.at, old.rank, old.cropped))
+    }
+
+    @Test fun aVehicleTheMacSawGetsItsCardFromItsPicture() {
+        Notices.load(app)
+        Notices.dismissLatest()
+        val ok = NanoHTTPD.Response.Status.OK
+        val now = System.currentTimeMillis()
+        fun vehicle(camera: String, at: Long) = body(camera, "", "", kind = "vehicle").put("at", at)
+        fun vehicles() = Notices.items.value.filter { it.title == "Vehicle seen" }
+        // This TV shows camera alerts: another TV passes them on to it.
+        assertEquals(ok, routes.answerFor(phoneRequest("/api/doorbell", NanoHTTPD.Method.POST, body = JSONObject()
+            .put("camera", camera()).put("label", "Side Gate").put("kind", "motion").put("from", "Living Room"))).status)
+        Notices.dismissLatest()
+        // Google sends no event for a vehicle: the Mac's picture of it is all a TV hears, and its card goes up from that.
+        val cam = camera()
+        assertEquals(ok, post(vehicle(cam, now)).status)
+        val card = waitFor("the vehicle's card") { Notices.latest.value?.takeIf { it.title == "Vehicle seen" } }
+        assertEquals("Backyard", card.body)
+        assertEquals(CameraAlert(cam, "vehicle", null, null, now), card.alert)
+        assertEquals(NoticeLook.PICTURE_HEIGHT_DP * 2, card.picture?.height)
+        // The same picture passed on by a linked TV, and a better one of the same vehicle: still one card.
+        assertEquals(ok, post(vehicle(cam, now)).status)
+        assertEquals(ok, post(vehicle(cam, now).put("rank", 9)).status)
+        waitFor("the better picture") { AlertPictures.shelved(CameraAlert(cam, "vehicle", null, null, now))?.takeIf { it.rank == 9 } }
+        Thread.sleep(150); shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, vehicles().size)
+        Notices.dismissLatest()
+        // One that comes long after (the Mac catching up) is only kept, with when it happened: no card.
+        val late = camera()
+        assertEquals(ok, post(vehicle(late, now - 10 * 60_000L)).status)
+        val kept = waitFor("the late vehicle, kept") { vehicles().takeIf { it.size == 2 }?.first { it.id != card.id } }
+        assertEquals(now - 10 * 60_000L, kept.at)
+        assertNull(Notices.latest.value)
     }
 
     @Test fun aBodyThatIsntAPictureIsTurnedDown() {

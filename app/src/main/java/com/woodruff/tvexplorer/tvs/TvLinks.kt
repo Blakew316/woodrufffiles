@@ -207,10 +207,12 @@ object TvLinks {
      * shared keys at /api/keys, which the link key can already write).
      * /api/camera-picture: a camera alert's picture for its card, let in as /api/notice is (a message
      * shown on this TV).
+     * /api/camera-commands: how many camera commands the other TVs and the family's Mac sent Google in the last
+     * minute (CommandCount): numbers, and at most a camera's start held back for a minute.
      */
     val LINK_ROUTES = setOf(
         "/api/status", "/api/screen", "/api/key", "/api/watch", "/api/doorbell", "/api/sync", "/api/board", "/api/notice", "/api/keys", "/api/tmdb",
-        "/api/health", "/api/update/check", "/api/media", "/api/type", "/api/grant", "/api/camera-picture", "/api/appletv",
+        "/api/health", "/api/update/check", "/api/media", "/api/type", "/api/grant", "/api/camera-picture", "/api/appletv", "/api/camera-commands",
     )
 
     /**
@@ -621,6 +623,14 @@ object TvLinks {
     fun cameraPicture(tv: LinkedTv, json: String) {
         request("${tv.base}/api/camera-picture?k=${enc(tv.key)}", "POST", json, timeoutMs = 3_000)
     }
+
+    /**
+     * What this TV knows of the household's camera commands in the last minute ([json]: CommandCount), for [tv]; its
+     * answer is what it knows. Straight to the TV, 3 s at most: one that's off, or on a Woodruff from before this,
+     * throws, which says nothing of where it is.
+     */
+    fun cameraCommands(tv: LinkedTv, json: String): String =
+        request("${tv.base}/api/camera-commands?k=${enc(tv.key)}", "POST", json, timeoutMs = 3_000)
 
     // The keys every TV shares (SharedKeys). Straight to the TV, not through [reach]: a TV running a
     // Woodruff from before keys were shared refuses the route, which mustn't count as it having moved,

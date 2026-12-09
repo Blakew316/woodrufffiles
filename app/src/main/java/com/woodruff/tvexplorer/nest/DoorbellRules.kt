@@ -238,7 +238,7 @@ internal class Visits(private val max: Int = 200, private val keepMs: Long = 24 
             val at = o.optLong("at")
             if (now - at > keepMs) continue
             val list = o.optJSONArray("kinds") ?: continue
-            val kinds = (0 until list.length()).map { list.optString(it) }.filterTo(HashSet()) { it in Doorbell.KINDS }
+            val kinds = (0 until list.length()).map { list.optString(it) }.filterTo(HashSet()) { it in Doorbell.SHOWN_KINDS }
             if (kinds.isNotEmpty()) seen[visit] = Visit(at, kinds)
         }
     }

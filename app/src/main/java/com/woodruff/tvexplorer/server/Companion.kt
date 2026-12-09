@@ -276,6 +276,10 @@ class CompanionRoutes(private val ctx: Context) {
             com.woodruff.tvexplorer.nest.AlertPictures.receive(ctx, jsonBody(s, MAX_PICTURE_REQUEST), relay = !fromTv)
             ok()
         }
+        // The camera commands another TV (with its link key) or the family's Mac sent Google in the last minute, counted
+        // with this TV's own before a tile starts (CommandCount); answered with what this TV knows.
+        s.uri == "/api/camera-commands" && s.method == Method.POST ->
+            json(com.woodruff.tvexplorer.nest.CommandCount.receive(ctx, jsonBody(s, 16 * 1024)))
         // Woodruff on an Apple TV plugged into this TV, with the pairing key as the family's phones and Macs, or passed
         // on by the hub with this TV's link key (LINK_ROUTES): {"on": true, "for": 25, "from": "<its id>", "name": "<its
         // name>"} every 10 s or so while it's the app on the Apple TV's screen, {"on": false, "from": …} when it leaves.

@@ -170,16 +170,19 @@ class HealthReportTest {
         assertTrue(report(facts(installAllowed = false, sdk = 29, update = UpdateFact("upToDate", auto = false))).good)
     }
 
-    @Test fun popUpsOverOtherAppsAreInformationOnly() {
-        // Never a warning: on some TVs Android's page for it closes at once, so it can't be turned on there.
+    @Test fun aTvThatCantShowAlertsOverOtherAppsSaysSo() {
+        // A TV that can fix it (one low on memory is never asked, so it has no row: HealthSource) asks for attention.
         val r = report(facts(popUpsAllowed = false, sdk = 34))
-        assertTrue(r.good)
+        assertEquals(listOf("alerts.popUps"), ids(r))
         assertEquals("Not allowed", r.popUps!!.text)
-        assertFalse(r.popUps!!.attention)
+        assertTrue(r.popUps!!.attention)
+        assertTrue(r.attention.single().detail.contains("Pop-ups over other apps"))
         report(facts(popUpsAllowed = true, sdk = 31)).let { assertTrue(it.good); assertEquals("Allowed", it.popUps!!.text) }
-        // Android 9 opens Woodruff again without it: no row at all.
+        // Not asked (low on memory): no row and no warning.
+        report(facts(popUpsAllowed = null, sdk = 34)).let { assertTrue(it.good); assertNull(it.popUps) }
+        // Android 9 and older aren't asked either: no row at all.
         report(facts(popUpsAllowed = false, sdk = 28)).let { assertTrue(it.good); assertNull(it.popUps) }
-        assertEquals(listOf("update.notAllowed"), ids(report(facts(installAllowed = false, popUpsAllowed = false, sdk = 30))))
+        assertEquals(listOf("update.notAllowed", "alerts.popUps"), ids(report(facts(installAllowed = false, popUpsAllowed = false, sdk = 30))))
         // It travels to the hub and the phones, and a report from a Woodruff before it has none.
         val json = JSONObject(r.toJson().toString())
         assertEquals("Not allowed", json.getJSONObject("popUps").getString("text"))

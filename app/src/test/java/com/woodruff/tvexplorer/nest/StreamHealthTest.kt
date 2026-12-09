@@ -158,6 +158,43 @@ class StreamHealthTest {
 
     // ---- One stream starting at a time ----------------------------------------------------------
 
+    @Test fun theRestOfTheHouseholdsCommandsCountAgainstTheMinute() {
+        val gate = GateTimes()
+        // The family's Mac sent six in the last minute (5 s to 30 s ago), as it told this TV at 100 s.
+        assertTrue(gate.heard("mac", listOf(5_000L, 10_000, 15_000, 20_000, 25_000, 30_000), 100_000))
+        assertEquals(0L, gate.turn(100_000))
+        assertEquals(0L, gate.turn(102_000))
+        // Eight in the minute, six of them the Mac's: a tile waits until the Mac's oldest is a minute old.
+        assertEquals(26_000L, gate.turn(104_000))
+        // Who is at the door doesn't wait for room.
+        assertEquals(0L, gate.turn(104_000, urgent = true))
+        // And a stop isn't sent into a minute the household has half used.
+        assertFalse(gate.stopNow(106_000))
+        // A minute on, the Mac's are forgotten by themselves: nothing has to say so.
+        assertEquals(0L, gate.turn(200_000))
+        assertEquals(mapOf("tv" to listOf(0L)), gate.known("tv", 200_000))
+    }
+
+    @Test fun whatATvKnowsIsToldAsAgesAndATellingPassedOnLateIsntTaken() {
+        val gate = GateTimes()
+        assertEquals(emptyMap<String, List<Long>>(), gate.known("tv", 50_000))
+        gate.spent(50_000)
+        assertTrue(gate.heard("den", listOf(1_000L, 4_000), 51_000))
+        // Its own under its own name, the others' under theirs, each as how long ago: clocks differ, ages don't.
+        assertEquals(mapOf("tv" to listOf(2_000L), "den" to listOf(5_000L, 2_000L)), gate.known("tv", 52_000))
+        // The same telling again (passed on by the hub a moment later), or an older one: nothing new.
+        assertFalse(gate.heard("den", listOf(1_300L, 4_300), 51_300))
+        assertFalse(gate.heard("den", listOf(9_000L), 52_000))
+        // One more command since: taken, and worth passing on.
+        assertTrue(gate.heard("den", listOf(200L, 3_200, 6_200), 53_200))
+        assertEquals(3, gate.known("tv", 53_200).getValue("den").size)
+        // Nonsense isn't counted: ages past the minute or before now, a device with no name, far too many.
+        assertFalse(gate.heard("attic", listOf(-5L, 60_000L, 900_000L), 54_000))
+        assertFalse(gate.heard(" ", listOf(1_000L), 54_000))
+        assertTrue(gate.heard("attic", List(500) { 100L * it }, 54_000))
+        assertEquals(20, gate.known("tv", 54_000).getValue("attic").size)
+    }
+
     @Test fun startsGoTwoSecondsApart() {
         val gate = GateTimes()
         assertEquals(0L, gate.turn(10_000))

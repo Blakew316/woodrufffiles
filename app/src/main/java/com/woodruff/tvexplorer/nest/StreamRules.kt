@@ -138,9 +138,10 @@ internal fun cooldownMs(strikes: Int, ring: Boolean = false): Long = when {
 }
 
 /**
- * Camera commands a minute from one TV before a tile's start waits: Google counts every start, renewal and stop
- * against one limit by the minute (ten, for the whole household's sign-in: the other TVs, the Mac's pictures and the
- * phones among them), so spacing them a few seconds apart changes nothing; the count does.
+ * Camera commands a minute before a tile's start waits: Google counts every start, renewal and stop against one
+ * limit by the minute (ten, for the whole household's sign-in: the other TVs, the Mac's pictures and the phones among
+ * them), so spacing them a few seconds apart changes nothing; the count does. This TV's own, and what the linked TVs
+ * and the family's Mac say they spent ([GateTimes.heard], CommandCount): the two left are for whoever says nothing.
  */
 internal const val MINUTE_BUDGET = 8
 
@@ -159,11 +160,22 @@ internal const val ROTATE_EVERY_MS = 120_000L
 
 private const val MINUTE_MS = 60_000L
 
+/** The most commands kept for one other device (Google's own limit is ten a minute: more is a mistake), and the most devices. */
+private const val HEARD_MAX = 20
+private const val HEARD_FROM_MAX = 12
+
+/**
+ * The same commands told twice (by the device itself and passed on by a TV between) differ by how long each telling
+ * took to arrive: a telling whose newest command is within this of the one known is of the same moment.
+ */
+private const val SAME_MOMENT_MS = 1_500L
+
 /**
  * When this TV may next ask Google for a stream, shared by every camera on it: starts go [START_GAP_MS] apart, after
  * "too many requests" all of them wait it out together ([cooldownMs]) instead of each trying by itself, and a tile's
- * start waits while [MINUTE_BUDGET] commands went out in the last minute. Times are a steady clock's
- * (SystemClock.elapsedRealtime: the TV's own steps as it wakes, and a wait ended early or ran on). Any thread.
+ * start waits while [MINUTE_BUDGET] commands went out in the last minute: this TV's, and those the rest of the
+ * household said it sent ([heard]). Times are a steady clock's (SystemClock.elapsedRealtime: the TV's own steps as it
+ * wakes, and a wait ended early or ran on). Any thread.
  */
 internal class GateTimes {
     private var nextStart = 0L
@@ -171,11 +183,62 @@ internal class GateTimes {
     private var strikes = 0
     /** When each command of the last minute went out, oldest first. */
     private val sent = ArrayDeque<Long>()
+    /**
+     * What the rest of the household sent in the last minute, by who (a linked TV's id, the family's Mac's): when each
+     * command went out by this TV's clock, oldest first ([heard]).
+     */
+    private val others = HashMap<String, LongArray>()
 
     /** How long until the last minute has room for another command at [now]; 0: it has. */
     private fun fullForMs(now: Long, room: Int): Long {
+        val all = household(now)
+        return if (all.size < room) 0L else all[all.size - room] + MINUTE_MS - now
+    }
+
+    /** Every command of the last minute this TV knows of at [now], its own and the others', oldest first. What's older is forgotten. */
+    private fun household(now: Long): LongArray {
         while (sent.isNotEmpty() && now - sent.first() >= MINUTE_MS) sent.removeFirst()
-        return if (sent.size < room) 0L else sent[sent.size - room] + MINUTE_MS - now
+        others.entries.removeAll { it.value.isEmpty() || now - it.value.last() >= MINUTE_MS }
+        if (others.isEmpty()) return sent.toLongArray()
+        val all = ArrayList<Long>(sent)
+        for (at in others.values) for (t in at) if (now - t < MINUTE_MS) all += t
+        all.sort()
+        return all.toLongArray()
+    }
+
+    /**
+     * Everything this TV knows of the last minute at [now], for telling the linked TVs: its own commands under [me]
+     * and each other device's under its own name, each as how long ago it went out (ms; clocks differ, ages don't).
+     * A device with none isn't listed.
+     */
+    @Synchronized fun known(me: String, now: Long): Map<String, List<Long>> {
+        household(now)
+        val all = LinkedHashMap<String, List<Long>>()
+        if (sent.isNotEmpty()) all[me] = sent.map { now - it }
+        for ((who, at) in others) if (who != me) at.filter { now - it < MINUTE_MS }.takeIf { it.isNotEmpty() }?.let { list -> all[who] = list.map { now - it } }
+        return all
+    }
+
+    /**
+     * [from] (another TV, the family's Mac) sent commands [ages] ms ago, as it or a TV between told at [now]. Kept
+     * when it tells of a newer command than what's known of [from], or of more at the same moment: a telling passed
+     * on by another TV can be older than the device's own. Whether it changed what this TV knows (then it's worth
+     * passing on).
+     */
+    @Synchronized fun heard(from: String, ages: List<Long>, now: Long): Boolean {
+        household(now)
+        val at = ages.asSequence().filter { it in 0 until MINUTE_MS }.map { now - it }.sorted().toList().takeLast(HEARD_MAX)
+        if (at.isEmpty() || from.isBlank()) return false
+        val had = others[from]?.filter { now - it < MINUTE_MS }.orEmpty()
+        if (had.isEmpty()) {
+            if (from !in others && others.size >= HEARD_FROM_MAX) return false
+        } else {
+            val newer = at.last() - had.last()
+            if (newer < -SAME_MOMENT_MS) return false
+            if (newer <= SAME_MOMENT_MS && at.size <= had.size) return false
+        }
+        others[from] = at.toLongArray()
+        return true
     }
 
     /** A renewal (or a stop that has to go) went out at [now]: counted. */

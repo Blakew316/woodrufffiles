@@ -225,4 +225,18 @@ class AlertPictureRulesTest {
         assertEquals(1, pictureSample(300, 160))
         assertEquals(1, pictureSample(100, 160))
     }
+
+    @Test fun aVehiclesPictureIsItsAlertWhereAlertsAreOn() {
+        val at = 1_796_800_000_000L
+        // A card where this TV shows camera alerts, as soon as the picture comes and up to two minutes after.
+        assertEquals(VehicleCard.SHOWN, vehicleCard(alertsOn = true, at = at, now = at + 3_000))
+        assertEquals(VehicleCard.SHOWN, vehicleCard(alertsOn = true, at = at, now = at + LATE_ALERT_MS))
+        // Later (the Mac catching up after it was out of reach): kept in Notifications, not announced.
+        assertEquals(VehicleCard.KEPT, vehicleCard(alertsOn = true, at = at, now = at + LATE_ALERT_MS + 1))
+        // One that doesn't say when, or a TV whose clock is behind the Mac's: it happened now.
+        assertEquals(VehicleCard.SHOWN, vehicleCard(alertsOn = true, at = 0, now = at))
+        assertEquals(VehicleCard.SHOWN, vehicleCard(alertsOn = true, at = at, now = at - 40_000))
+        // A TV with camera alerts off shows none for a vehicle either.
+        assertEquals(VehicleCard.NONE, vehicleCard(alertsOn = false, at = at, now = at))
+    }
 }

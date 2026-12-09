@@ -118,7 +118,7 @@ class HealthPagesTest {
         assertEquals("None", byKey.getValue("crash").value)
         assertEquals("Pop-ups over other apps", byKey.getValue("popUps").title)
         assertEquals("Allowed", byKey.getValue("popUps").value)
-        assertEquals("Woodruff needs this to open again where it was after an update. On Den: Settings → Advanced → Pop-ups over other apps.", byKey.getValue("popUps").about)
+        assertEquals("Woodruff needs this to show a camera alert over another app, and to open again where it was after an update. On Den: Settings → Advanced → Pop-ups over other apps.", byKey.getValue("popUps").about)
         assertEquals("Unlink this TV", byKey.getValue("unlink").title)
         assertTrue(byKey.getValue("unlink").danger)
         // Groups start with a gap.

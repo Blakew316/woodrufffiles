@@ -31,7 +31,9 @@ import kotlin.math.roundToInt
  * visit, when it happened, and a JPEG of at most 720 px), at about the time Google tells the TVs of the
  * alert, and each passes it on to the TVs linked to it. A picture is kept once, however many ways it comes.
  * Each is decoded and cut to its card's size once, off the main thread, and waits here 3 minutes for its
- * alert (at most 10 wait: AlertPictureRules.kt). An alert's card shows its picture beside its words, and
+ * alert (at most 10 wait: AlertPictureRules.kt). A vehicle is the Mac's own find (Google sends no event for
+ * one), so its picture is its alert too: its "Vehicle seen" card goes up from here ([Doorbell.vehicle]).
+ * An alert's card shows its picture beside its words, and
  * a card already up when its picture comes takes it in place: [Notices.pictureCame] for the cards in
  * Woodruff and over other apps, [arrivals] for the player's doorbell card. Without one, a card is as it was.
  */
@@ -43,8 +45,11 @@ object AlertPictures {
     /** Each picture once it's ready (and kept): a card already up takes it if it's its own ([pictureFits]). */
     internal val arrivals: SharedFlow<Shelved<Bitmap>> = _arrivals.asSharedFlow()
 
-    /** What a POST /api/camera-picture says: the alert it was taken for, whether it's a close-up, the JPEG, how good a picture of that alert it is and when it was taken. */
-    internal class Request(val alert: CameraAlert, val cropped: Boolean, val jpeg: ByteArray, val rank: Int = 0, val taken: Long = 0L)
+    /**
+     * What a POST /api/camera-picture says: the alert it was taken for, whether it's a close-up, the JPEG, how good a
+     * picture of that alert it is, when it was taken, and the camera's name as the Mac knows it ([name]; "" when unsaid).
+     */
+    internal class Request(val alert: CameraAlert, val cropped: Boolean, val jpeg: ByteArray, val rank: Int = 0, val taken: Long = 0L, val name: String = "")
 
     /** [body] as a picture for an alert ([now]: when one that doesn't say when it happened is taken to have); IllegalArgumentException (a 400) when it isn't one. */
     internal fun request(body: JSONObject, now: Long = System.currentTimeMillis()): Request {
@@ -56,6 +61,7 @@ object AlertPictures {
         return Request(
             cameraAlert(camera, text("kind"), text("session"), text("event"), at), body.optBoolean("cropped"), jpeg,
             rank = body.optInt("rank", 0).coerceIn(0, 1_000), taken = body.optLong("taken").coerceAtLeast(0),
+            name = text("name").trim().take(80),
         )
     }
 
@@ -73,15 +79,18 @@ object AlertPictures {
         }
         scope.launch {
             val bitmap = runCatching { decode(app, r.jpeg) }.onFailure { Log.w("AlertPictures", "couldn’t decode a picture: $it") }.getOrNull()
-                ?: return@launch
             val got = SystemClock.elapsedRealtime()
-            val item = Shelved(r.alert, r.cropped, got, bitmap, r.rank, r.jpeg, r.taken)
             // Kept first, then given to the cards up: a card that comes up meanwhile finds it here. One kept
             // already (from the Mac and from a linked TV) isn't kept or given again; a better one of the same
             // alert is kept in its place, and the cards showing the first take it.
-            if (!shelf.add(item, got)) return@launch
-            Notices.pictureCame(app, item)
-            _arrivals.tryEmit(item)
+            val item = bitmap?.let { Shelved(r.alert, r.cropped, got, it, r.rank, r.jpeg, r.taken) }?.takeIf { shelf.add(it, got) }
+            if (item != null) {
+                Notices.pictureCame(app, item)
+                _arrivals.tryEmit(item)
+            }
+            // A vehicle's card, once for each (a second, better picture of it only replaces the first on the card
+            // already up), with its picture kept above for it to find; shown without one when it couldn't be read.
+            if (r.alert.kind == VEHICLE) runCatching { Doorbell.vehicle(app, r.alert, r.name) }.onFailure { Log.w("AlertPictures", "couldn’t show a vehicle: $it") }
         }
     }
 

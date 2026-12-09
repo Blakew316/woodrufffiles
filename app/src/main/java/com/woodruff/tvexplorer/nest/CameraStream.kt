@@ -145,7 +145,10 @@ class CameraStream(private val context: Context, private val camera: Camera) {
                     teardown()
                     // Told to stop, so the camera stops sending (a battery camera's five minutes otherwise): unless
                     // the minute is busy already, when the session is left to end by itself.
-                    if (id != null && Gate.stopNow()) runCatching { NestApi.stopStream(context, camera, id) }
+                    if (id != null && Gate.stopNow()) {
+                        CommandCount.spent(context)
+                        runCatching { NestApi.stopStream(context, camera, id) }
+                    }
                     onClosed?.invoke()
                 }
             }
@@ -160,6 +163,7 @@ class CameraStream(private val context: Context, private val camera: Camera) {
             var stopOld: String? = null
             try {
                 Gate.awaitTurn()
+                CommandCount.spent(context)
                 keepUp(connect(start), health, start)
             } catch (e: CancellationException) {
                 throw e
@@ -178,7 +182,7 @@ class CameraStream(private val context: Context, private val camera: Camera) {
                 _status.value = health.failed(clock())
             }
             teardown()
-            val stopping = stopOld?.let { id -> Gate.spent(); scope.launch { NestApi.stopStream(context, camera, id) } }
+            val stopping = stopOld?.let { id -> Gate.spent(); CommandCount.spent(context); scope.launch { NestApi.stopStream(context, camera, id) } }
             // Back off: 5 s more after each failure in a row, up to two minutes, so a camera that's
             // off doesn't spam Google; but at once when the TV's network comes back (woken from
             // standby), not minutes later.
@@ -220,6 +224,7 @@ class CameraStream(private val context: Context, private val camera: Camera) {
                 if (now >= renewAt) {
                     val id = sessionId ?: throw IllegalStateException("No live session to extend")
                     Gate.spent()
+                    CommandCount.spent(context)
                     renewal = scope.async { NestApi.extendStream(context, camera, id) }
                 }
             } else if (r.isCompleted) {
@@ -474,6 +479,12 @@ class CameraStream(private val context: Context, private val camera: Camera) {
          */
         val limitedUntil: StateFlow<Long> get() = Gate.limitedUntil
 
+        /** What this TV knows of the household's camera commands in the last minute, its own under [me] ([GateTimes.known]). */
+        internal fun commandsKnown(me: String): Map<String, List<Long>> = Gate.known(me)
+
+        /** Another device's commands, as it or a TV between told ([GateTimes.heard]); whether that was news. */
+        internal fun commandsHeard(from: String, ages: List<Long>): Boolean = Gate.heard(from, ages)
+
         private const val TAG = "CameraStream"
         private const val EXTEND_EVERY_MS = 4 * 60_000L
         /** How often the frames are judged. */
@@ -580,7 +591,8 @@ class CameraStream(private val context: Context, private val camera: Camera) {
     /**
      * Shared by every camera on this TV: new streams start one at a time a couple of seconds
      * apart, and when Google says "too many requests" all of them wait it out together (a minute,
-     * two from the third time running: [GateTimes]) instead of each retrying on its own.
+     * two from the third time running: [GateTimes]) instead of each retrying on its own. What it
+     * counts is told to the linked TVs, and theirs counted here ([CommandCount]).
      */
     private object Gate {
         private val times = GateTimes()
@@ -613,5 +625,9 @@ class CameraStream(private val context: Context, private val camera: Camera) {
 
         /** How much longer every camera here holds off after "too many requests"; 0: none. */
         fun coolingMs(): Long = times.coolingMs(SystemClock.elapsedRealtime())
+
+        fun known(me: String): Map<String, List<Long>> = times.known(me, SystemClock.elapsedRealtime())
+
+        fun heard(from: String, ages: List<Long>): Boolean = times.heard(from, ages, SystemClock.elapsedRealtime())
     }
 }

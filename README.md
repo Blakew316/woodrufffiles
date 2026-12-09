@@ -218,7 +218,8 @@ each TV screen and phone-app tab, light and dark (`gallery` job in the build wor
   its report: sign-ins (Google Drive, Photos, Calendar, cameras) and doorbell alerts, version and updates (including an
   update that didn't install and why), whether Woodruff may install updates and pop up over other apps, the last
   crash, why Android last closed Woodruff (Android 11 and newer), free space, and which keys are saved (never their
-  values). Anything that needs attention is amber and says how to fix it. *Check for updates*, *Link again* and
+  values). Anything that needs attention is amber and says how to fix it; a TV that may not pop up over other apps is
+  one (a camera alert or the doorbell would show only while Woodruff is on screen). *Check for updates*, *Link again* and
   *Unlink this TV* are at the bottom of a TV's report. On the phone it's Settings → TVs → tap a TV: a still frame of
   its screen (tap it for the live picture), the controls for what it plays, *All Good* or what needs attention, and the
   same report, with *Check for Updates* and *Copy Health Report* (text, with no addresses).
@@ -300,7 +301,11 @@ each TV screen and phone-app tab, light and dark (`gallery` job in the build wor
   says in words. Google counts every start, renewal and stop against one limit by the minute, so a TV counts its
   own: once eight went out in a minute a tile's start waits for room (the doorbell's camera never does), and a
   closing stream is told to stop only while fewer than four went out (otherwise its session ends by itself within
-  five minutes). A stream is renewed a minute before Google would end it, and a renewal Google can't take just then
+  five minutes). Linked TVs count together, since Google's limit is the household's: a TV with linked TVs tells them
+  what it sent in the last minute and hears theirs back (`POST /api/camera-commands`, as ages, since clocks differ),
+  0.4 s after a command and every 20 s while any is that recent, and the family's Mac tells every TV its own. Two
+  linked TVs that are both busy while the TV that linked them sends nothing don't hear of each other, and the phones'
+  commands aren't counted. A stream is renewed a minute before Google would end it, and a renewal Google can't take just then
   is asked again twice, 20 s apart, before the picture is dropped. In full screen and in the doorbell's camera,
   Left / Right start a camera's stream once they've rested on it for 0.4 s, not for every camera passed. WebRTC is
   loaded only once cameras are about to play: Home's live tiles, the Command center or a doorbell ring.
@@ -331,7 +336,9 @@ each TV screen and phone-app tab, light and dark (`gallery` job in the build wor
   that card, with no second chime and its time on screen unchanged; one that comes first waits up to 3 minutes for
   its card (10 at most). It belongs to the alert of the same visit, else of the same event, else (for an alert passed
   on by an older TV) the same camera's within 2 minutes. Each is decoded and sized once, off the main thread. Without
-  one, a card is as before. The doorbell's live view is unchanged.
+  one, a card is as before. The doorbell's live view is unchanged. A vehicle the Mac saw (its *Vehicle Alerts*)
+  has no alert of Google's: its picture is its alert, a *Vehicle seen* card with that picture and no chime, where
+  this TV's alerts are on; one that comes more than 2 minutes late is only kept in Notifications.
 
   Google only announces rings through Cloud Pub/Sub: turn on Pub/Sub for the Device Access project, create a pull
   subscription to its topic in Google Cloud, and enter the subscription's full name in the phone app (Settings →
