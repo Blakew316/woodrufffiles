@@ -245,15 +245,25 @@ class SlideshowDream : DreamService() {
 
     override fun onDreamingStarted() {
         super.onDreamingStarted()
+        up = this
         view?.start()
         doorbell = Doorbell.watchFor(Doorbell.Host.SCREENSAVER) { ring -> openDoorbell(ring) }
     }
 
     override fun onDreamingStopped() {
+        if (up === this) up = null
+        // A notice's card drawn in the screensaver's own window goes with it.
+        com.woodruff.tvexplorer.notify.NoticeOverlay.ownerStopped(this)
         doorbell?.stop()
         doorbell = null
         view?.stop()
         super.onDreamingStopped()
+    }
+
+    companion object {
+        /** The screensaver while it's up: on a TV that doesn't let Woodruff draw over other apps, a notice's card goes in its window. */
+        @Volatile var up: SlideshowDream? = null
+            private set
     }
 
     private fun openDoorbell(ring: Doorbell.Ring) {

@@ -63,7 +63,7 @@ object NoticeOverlay {
      * A notice on screen: its window's view, its card (where a picture that comes later goes), the notice
      * as it shows, and its card's own glide when the window doesn't animate.
      */
-    private class Shown(val wm: WindowManager, val root: View, val card: LinearLayout, val notice: Notice, val glide: GlidingCard?) {
+    private class Shown(val wm: WindowManager, val root: View, val card: LinearLayout, val notice: Notice, val glide: GlidingCard?, val owner: Any? = null) {
         /** The alert its picture was taken for (null: it shows none) and how good a picture of it it is ([cardTakes]). */
         var pictureFor = notice.pictureFor.takeIf { notice.picture != null }
         var pictureRank = notice.pictureRank
@@ -71,7 +71,22 @@ object NoticeOverlay {
         val shownAt = SystemClock.elapsedRealtime()
     }
 
-    fun show(context: Context, notice: Notice) = main.post {
+    /**
+     * One of Woodruff's own windows on screen (a screen's, or its screensaver's) that a card can be a panel of, which
+     * needs no leave to draw over other apps: [wm] is that window's own manager, [owner] what says when it stops
+     * ([ownerStopped]).
+     */
+    class OwnWindow(val wm: WindowManager, val owner: Any)
+
+    /**
+     * [notice]'s card: over whatever is on screen, or, on a TV that doesn't let Woodruff draw over other apps, in
+     * [own] (the window of Woodruff's screen in front: its player, a photo, the slideshow, the doorbell's camera, its
+     * screensaver). Person and motion alerts over Woodruff's own film, and a ring over a photo or the screensaver,
+     * showed nothing on such a TV. The same card either way: its look, its time, its picture when that comes.
+     * [own] is asked here, on the main thread, where a screen can't stop meanwhile: with none left (that screen went
+     * as this waited its turn) the notice is an Android notification.
+     */
+    fun show(context: Context, notice: Notice, own: (() -> OwnWindow?)? = null) = main.post {
         // Its camera alert's picture, if that came while this waited its turn on the main thread.
         val n = Notices.withPicture(notice)
         val ring = n.chime == Chime.Sound.DOORBELL
@@ -80,7 +95,9 @@ object NoticeOverlay {
         // A ring's card stays its time: only another ring takes its place (anything else is in Notifications).
         if (!ring && current?.notice?.chime == Chime.Sound.DOORBELL) return@post
         val app = context.applicationContext
-        val wm = app.getSystemService(WindowManager::class.java)
+        val place = own?.invoke()
+        if (own != null && place == null) { Notices.systemNotification(app, n); return@post }
+        val wm = place?.wm ?: app.getSystemService(WindowManager::class.java)
         // A newer notice replaces the one up: that one glides away as this one comes in over it.
         dismiss?.let { main.removeCallbacks(it) }
         dismiss = null
@@ -144,7 +161,8 @@ object NoticeOverlay {
         val glide = if (AppMotion.windowsAnimate || AppMotion.reduced) null else GlidingCard(card, GlidingCard.Way.Drop)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayType(),
+            // In one of Woodruff's own windows: a panel of it (over its picture, a film's too), which takes no keys.
+            if (place != null) WindowManager.LayoutParams.TYPE_APPLICATION_PANEL else overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
             PixelFormat.TRANSLUCENT,
         ).apply {
@@ -155,7 +173,7 @@ object NoticeOverlay {
             // Already on its way in (from its first frame) when it glides itself.
             glide?.show()
             wm.addView(root, params)
-            val shown = Shown(wm, root, card, n, glide)
+            val shown = Shown(wm, root, card, n, glide, place?.owner)
             current = shown
             up = n
             // Its time up, it glides away.
@@ -166,8 +184,8 @@ object NoticeOverlay {
             dismiss = away
             main.postDelayed(away, n.showMs)
         } catch (e: Exception) {
-            // Permission revoked between the check and now, or a TV that refuses pop-ups: a regular
-            // notification instead (the history list has it either way).
+            // Permission revoked between the check and now, a TV that refuses pop-ups, or a screen of Woodruff's whose
+            // window isn't up yet: a regular notification instead (the history list has it either way).
             Notices.systemNotification(app, n)
         }
     }
@@ -215,14 +233,34 @@ object NoticeOverlay {
         }
     }
 
+    /**
+     * [owner] (one of Woodruff's screens, or its screensaver) is stopping: a card drawn in its window goes with it,
+     * at once (a window left on a stopped screen is leaked, and would still be there when it came back). Any thread.
+     */
+    fun ownerStopped(owner: Any) {
+        if (Looper.myLooper() != main.looper) { main.post { ownerStopped(owner) }; return }
+        // One gliding away in that window too.
+        leaving.filter { it.owner === owner }.forEach { gone -> leaving.remove(gone); runCatching { gone.wm.removeViewImmediate(gone.root) } }
+        val s = current?.takeIf { it.owner === owner } ?: return
+        dismiss?.let { main.removeCallbacks(it) }
+        dismiss = null
+        current = null
+        up = null
+        runCatching { s.wm.removeViewImmediate(s.root) }
+    }
+
+    /** Cards gliding away, their windows still up (main thread only): [ownerStopped] takes its own at once. */
+    private val leaving = ArrayList<Shown>()
+
     /** Off the screen: its window goes (and its animation glides it away), or its card glides out first. */
     private fun takeAway(s: Shown) {
         val wm = s.wm
         val glide = s.glide
         if (glide == null) { runCatching { wm.removeView(s.root) }; return }
-        glide.hide { runCatching { wm.removeView(s.root) } }
+        leaving.add(s)
+        glide.hide { leaving.remove(s); runCatching { wm.removeView(s.root) } }
         // Whatever happens to the glide, the window never stays (removing it twice does nothing).
-        main.postDelayed({ runCatching { wm.removeView(s.root) } }, TvMotion.DismissMs + 1_000L)
+        main.postDelayed({ leaving.remove(s); runCatching { wm.removeView(s.root) } }, TvMotion.DismissMs + 1_000L)
     }
 
     /**

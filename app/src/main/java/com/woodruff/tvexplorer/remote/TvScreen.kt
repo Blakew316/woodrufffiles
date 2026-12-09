@@ -86,7 +86,12 @@ object TvScreen {
 
     fun detach(a: Activity) {
         synchronized(screens) { screens.removeAll { val s = it.get(); s == null || s === a } }
+        // A notice's card drawn in this screen's own window goes with it.
+        com.woodruff.tvexplorer.notify.NoticeOverlay.ownerStopped(a)
     }
+
+    /** Woodruff's screen on top now (started, not closing), or null: where a card can be drawn without leave to draw over other apps. */
+    val topScreen: Activity? get() = top()
 
     private fun top(): Activity? = synchronized(screens) {
         screens.asReversed().firstNotNullOfOrNull { ref -> ref.get()?.takeIf { !it.isFinishing } }

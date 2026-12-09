@@ -231,7 +231,42 @@ object Notices {
         if (inApp && !underPopUp) return
         // Woodruff's own player shows the doorbell in its own card (with OK to look): not twice.
         if (card.chime == Chime.Sound.DOORBELL && NowPlaying.ownPlayer != null) return
-        if (Settings.canDrawOverlays(context)) NoticeOverlay.show(context, card) else systemNotification(context, card)
+        val mayDrawOver = Settings.canDrawOverlays(context)
+        when (cardPlace(mayDrawOver, inApp, !mayDrawOver && !inApp && ownWindow() != null)) {
+            CardPlace.OVER_APPS -> NoticeOverlay.show(context, card)
+            CardPlace.OWN_WINDOW -> NoticeOverlay.show(context, card, ownWindow)
+            CardPlace.TRAY -> systemNotification(context, card)
+        }
+    }
+
+    /**
+     * Woodruff's own window on screen now, for a card on a TV that doesn't let it draw over other apps: its screen in
+     * front (the player, a photo, the slideshow, the doorbell's camera), else its screensaver; null over another app.
+     * Replaced in tests.
+     */
+    internal var ownWindow: () -> NoticeOverlay.OwnWindow? = {
+        val screen = TvScreen.topScreen
+        val dream = com.woodruff.tvexplorer.screensaver.SlideshowDream.up
+        when {
+            screen != null -> NoticeOverlay.OwnWindow(screen.windowManager, screen)
+            dream != null -> runCatching { NoticeOverlay.OwnWindow(dream.windowManager, dream) }.getOrNull()
+            else -> null
+        }
+    }
+
+    /** Where a card goes when Woodruff's own banner isn't what shows it ([popUp]). */
+    internal enum class CardPlace { OVER_APPS, OWN_WINDOW, TRAY }
+
+    /**
+     * [CardPlace] for a card: over whatever is on screen where Woodruff may draw there ([mayDrawOver]); without that
+     * leave, in the window of Woodruff's own screen in front ([ownWindow]: its player, a photo, the slideshow, its
+     * screensaver), which needs none; over another app, or under a pop-up of the main screen's ([inApp]: its banner
+     * is drawn there too), an Android notification.
+     */
+    internal fun cardPlace(mayDrawOver: Boolean, inApp: Boolean, ownWindow: Boolean): CardPlace = when {
+        mayDrawOver -> CardPlace.OVER_APPS
+        !inApp && ownWindow -> CardPlace.OWN_WINDOW
+        else -> CardPlace.TRAY
     }
 
     /** Held while a card takes its picture, or a picture its card ([popUp], [systemNotification], [pictureCame]). */

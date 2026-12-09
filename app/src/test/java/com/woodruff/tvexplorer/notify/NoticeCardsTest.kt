@@ -35,6 +35,7 @@ class NoticeCardsTest {
     private val own = Notices.ownScreenUp
     private val screen = Notices.screenOn
     private val camera = NoticeOverlay.cameraUp
+    private val ownWindow = Notices.ownWindow
 
     private fun alert(kind: String = "person") = CameraAlert("enterprises/p/devices/front-door", kind, "visit-${System.nanoTime()}", null, System.currentTimeMillis())
     private fun ring() = Notices.post(app, NoticeSource.SYSTEM, "Someone’s at the door", "Front Door", chime = Chime.Sound.DOORBELL, alert = alert("doorbell"))
@@ -56,6 +57,7 @@ class NoticeCardsTest {
         Notices.ownScreenUp = own
         Notices.screenOn = screen
         NoticeOverlay.cameraUp = camera
+        Notices.ownWindow = ownWindow
         Notices.playerDoorbellCard(false)
         NoticeOverlay.hide()
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
@@ -133,6 +135,39 @@ class NoticeCardsTest {
         val next = person()
         idle()
         assertSame(next, NoticeOverlay.up)
+    }
+
+    @Test fun withoutLeaveToDrawOverAppsACardGoesInWoodruffsOwnWindowAndLeavesWithIt() {
+        // No leave to draw over other apps (as on the TVs whose page for it closes at once); a film of Woodruff's is up.
+        val film = Any()
+        var window: NoticeOverlay.OwnWindow? = NoticeOverlay.OwnWindow(app.getSystemService(android.view.WindowManager::class.java), film)
+        Notices.ownWindow = { window }
+        val seen = person()
+        idle()
+        assertSame(seen, NoticeOverlay.up)
+        assertTrue(trayTitles().isEmpty())
+        // Another screen stopping takes nothing away; the film stopping takes its card with it, at once.
+        NoticeOverlay.ownerStopped(Any())
+        assertSame(seen, NoticeOverlay.up)
+        NoticeOverlay.ownerStopped(film)
+        assertNull(NoticeOverlay.up)
+        // Over another app (no window of Woodruff's): an Android notification, as before.
+        window = null
+        person()
+        idle()
+        assertNull(NoticeOverlay.up)
+        assertEquals(listOf<String?>("Person seen"), trayTitles())
+    }
+
+    @Test fun whereACardGoes() {
+        // Leave to draw over other apps: over whatever is on screen, Woodruff's own screens too.
+        assertEquals(Notices.CardPlace.OVER_APPS, Notices.cardPlace(mayDrawOver = true, inApp = false, ownWindow = true))
+        assertEquals(Notices.CardPlace.OVER_APPS, Notices.cardPlace(mayDrawOver = true, inApp = true, ownWindow = false))
+        // Without it: in Woodruff's screen in front, else Android's own notification.
+        assertEquals(Notices.CardPlace.OWN_WINDOW, Notices.cardPlace(mayDrawOver = false, inApp = false, ownWindow = true))
+        assertEquals(Notices.CardPlace.TRAY, Notices.cardPlace(mayDrawOver = false, inApp = false, ownWindow = false))
+        // Under a pop-up of the main screen's, the banner is drawn there too.
+        assertEquals(Notices.CardPlace.TRAY, Notices.cardPlace(mayDrawOver = false, inApp = true, ownWindow = true))
     }
 
     @Test fun nothingIsDrawnOrChimedOnADarkScreen() {

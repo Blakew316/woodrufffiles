@@ -349,8 +349,10 @@ each TV screen and phone-app tab, light and dark (`gallery` job in the build wor
   refused. A TV that passes alerts to no other TV stops asking Google while it's in standby.
 - **Notifications**: messages from the phone and new mail appear as a compact pop-up at the top right (who it's from,
   the title and the message), even over other apps once
-  "Pop-ups over other apps" is allowed in Settings (also on Android 7 TVs, such as older Fire TV sticks). They're also
-  kept in the Notifications screen. Announcements and the doorbell play a soft chime (Settings → Advanced → *Chime for
+  "Pop-ups over other apps" is allowed in Settings (also on Android 7 TVs, such as older Fire TV sticks). On a TV
+  where that can't be allowed, the same card still shows over Woodruff's own screens (a film, a photo, the slideshow,
+  the doorbell's camera, the screensaver), drawn in that screen's own window, and leaves with it; only over other apps
+  is it an Android notification there. They're also kept in the Notifications screen. Announcements and the doorbell play a soft chime (Settings → Advanced → *Chime for
   announcements*; never for mail, never while the TV is asleep). While the TV's screen is on the Apple TV, the TV
   draws and chimes no camera or doorbell alert and no mail of its own over it, and takes one already up away:
   Woodruff on the Apple TV shows those itself. Announcements and messages from a phone still show. The TV knows from
