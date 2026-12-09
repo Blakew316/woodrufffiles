@@ -325,6 +325,14 @@ internal fun ownPullFailed(code: Int, justMade: Boolean): OwnPullFailure = when 
 internal fun unauthorizedPauseMs(now: Long, lastAt: Long, failingMs: Long): Long =
     if (lastAt > 0 && now - lastAt in 0 until 60_000) failingMs else 5_000
 
+/**
+ * Whether a pull that timed out after [tookMs] was only a quiet one: Google held it open, with nothing to send, for
+ * longer than this TV waits for an answer (70 s), which says nothing about the network. The next pull goes at once. It
+ * was taken for "offline", and no pull was open for the 5 to 15 s after: a ring or an alert in that gap came that much
+ * late, in every quiet minute and a half. (A connection that couldn't be made gives up after 15 s: still offline.)
+ */
+internal fun quietPullTimeout(tookMs: Long): Boolean = tookMs >= 60_000L
+
 /** An empty pull that Google held open at least this long was a real long poll: the next one goes at once. */
 internal const val LONG_POLL_MS = 2_000L
 

@@ -435,6 +435,10 @@ class DoorbellRulesTest {
         // Google held it (a long poll): the next pull goes now, so a ring in between isn't heard up to 5 s late.
         assertEquals(0L, emptyPullPauseMs(tookMs = LONG_POLL_MS))
         assertEquals(0L, emptyPullPauseMs(tookMs = 25_000))
+        // A listen that outlasted the TV's own 70 s is a quiet one; a connection that couldn't be made (15 s) is not.
+        assertTrue(quietPullTimeout(tookMs = 70_000))
+        assertTrue(quietPullTimeout(tookMs = 60_000))
+        assertFalse(quietPullTimeout(tookMs = 15_000))
         // Back at once: the rest of 2 s, so pulls are never closer than that.
         assertEquals(LONG_POLL_MS, emptyPullPauseMs(tookMs = 0))
         assertEquals(500L, emptyPullPauseMs(tookMs = 1_500))

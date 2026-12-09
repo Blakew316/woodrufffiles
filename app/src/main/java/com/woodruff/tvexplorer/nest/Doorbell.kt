@@ -654,6 +654,10 @@ object Doorbell {
         }
     }
 
+    /** Whether [e], or what caused it, is a read that timed out. */
+    private fun timedOut(e: Throwable): Boolean =
+        generateSequence(e) { it.cause }.take(8).any { it is java.net.SocketTimeoutException }
+
     /** One step of listening: makes this TV's own subscription when it needs one, then pulls. */
     private suspend fun step(app: Context): Next {
         val shared = subscription(app)
@@ -671,6 +675,7 @@ object Doorbell {
         // Asleep, a TV that passes alerts on to no other TV has nobody to show them to. (A list not read yet, the
         // Keystore still waking after a power cut, isn't "no other TV": it goes on, and catches up once the Keystore wakes.)
         if (!Awake.on.value && TvLinks.listRead && TvLinks.linked.value.isEmpty()) return Next.Asleep
+        val began = android.os.SystemClock.elapsedRealtime()
         return try {
             // Offline is "can't reach Google right now" (tried again soon), never "connect first".
             val token = GoogleAuth.requireToken(app, GoogleAuth.Grant.NEST, SIGNED_OUT)
@@ -692,7 +697,12 @@ object Doorbell {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (isNetworkFailure(e)) Next.Offline else { Log.w("Doorbell", "pull: $e"); Next.After(30_000) }
+            when {
+                // A listen Google held open, with nothing to send, for longer than this TV waits: not the network.
+                timedOut(e) && quietPullTimeout(android.os.SystemClock.elapsedRealtime() - began) -> Next.Now
+                isNetworkFailure(e) -> Next.Offline
+                else -> { Log.w("Doorbell", "pull: $e"); Next.After(30_000) }
+            }
         }
     }
 
