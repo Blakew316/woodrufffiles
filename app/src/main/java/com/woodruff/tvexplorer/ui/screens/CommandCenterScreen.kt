@@ -410,6 +410,11 @@ private fun FullCamera(cams: List<Camera>, index: Int, glide: FullScreenGlide, o
     var picture by remember { mutableStateOf(CameraPicture.NONE) }
     // Offline, the words are on black in the picture's place: no scrim under the caption.
     LaunchedEffect(offline) { if (offline) picture = CameraPicture.NONE }
+    // The camera whose stream shows follows Left / Right once they've rested on one for a moment, as in the
+    // doorbell's view (its name changes at once): each camera passed started a stream of its own from Google. One a
+    // ring or a tile chose shows at once.
+    var flicked by remember { mutableStateOf(false) }
+    val live = com.woodruff.tvexplorer.player.settledWhileFlicked(cam, flicked, onSettled = { flicked = false })
     Box(
         Modifier
             .overWindow(LocalView.current)
@@ -417,8 +422,8 @@ private fun FullCamera(cams: List<Camera>, index: Int, glide: FullScreenGlide, o
             .onKeyEvent { e ->
                 if (e.type != KeyEventType.KeyDown || cams.size < 2) return@onKeyEvent false
                 when (e.key) {
-                    Key.DirectionRight -> { onChange((index + 1) % cams.size); true }
-                    Key.DirectionLeft -> { onChange((index - 1 + cams.size) % cams.size); true }
+                    Key.DirectionRight -> { flicked = true; onChange((index + 1) % cams.size); true }
+                    Key.DirectionLeft -> { flicked = true; onChange((index - 1 + cams.size) % cams.size); true }
                     else -> false
                 }
             }
@@ -441,7 +446,11 @@ private fun FullCamera(cams: List<Camera>, index: Int, glide: FullScreenGlide, o
             },
         ) {
             // Offline: the doorbell's full-screen words (doorbell.md §5), and no stream until they can connect.
-            if (offline) CameraWords("Offline · reconnecting…") else LiveVideo(cam, audio = glide.live, onPicture = { picture = it })
+            if (offline) CameraWords("Offline · reconnecting…") else {
+                LiveVideo(live, audio = glide.live, onPicture = { picture = it })
+                // Resting on the next camera: the last one's picture isn't left under its name meanwhile.
+                if (live != cam) Box(Modifier.fillMaxSize().background(Color.Black))
+            }
         }
         // The page: black over the picture until it shows (then cleared), and the camera's name. It
         // grows into place as it fades in, as a screen does, and shrinks away going.

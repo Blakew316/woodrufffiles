@@ -155,4 +155,80 @@ class StreamHealthTest {
         assertFalse(stopsOldSession(UnknownHostException("smartdevicemanagement.googleapis.com")))
         assertFalse(stopsOldSession(IOException("wrapped", java.net.ConnectException())))
     }
+
+    // ---- One stream starting at a time ----------------------------------------------------------
+
+    @Test fun startsGoTwoSecondsApart() {
+        val gate = GateTimes()
+        assertEquals(0L, gate.turn(10_000))
+        assertEquals(2_000L, gate.turn(10_000))
+        assertEquals(500L, gate.turn(11_500))
+        assertEquals(0L, gate.turn(12_000))
+    }
+
+    @Test fun afterTooManyRequestsEveryCameraWaitsAMinuteAndTwoFromTheThirdTimeRunning() {
+        assertEquals(listOf(60_000L, 60_000L, 120_000L, 120_000L, 120_000L), (1..5).map(::cooldownMs))
+        val gate = GateTimes()
+        gate.limited(10_000)
+        assertEquals(60_000L, gate.turn(10_000))
+        assertEquals(60_000L, gate.coolingMs(10_000))
+        assertEquals(1_000L, gate.turn(69_000))
+        assertEquals(0L, gate.turn(70_000))
+        assertEquals(0L, gate.coolingMs(70_000))
+    }
+
+    @Test fun aStartThatWaitedIsAskedAgainSoOneRefusedMeanwhileHoldsIt() {
+        val gate = GateTimes()
+        assertEquals(0L, gate.turn(10_000))
+        // The second start waits its 2 s; meanwhile the first comes back "too many requests".
+        assertEquals(2_000L, gate.turn(10_000))
+        gate.limited(11_000)
+        // Asked again after its wait, it holds for the cooldown: it used to go through, be refused too, and double it.
+        assertEquals(59_000L, gate.turn(12_000))
+        assertEquals(0L, gate.turn(71_000))
+    }
+
+    @Test fun aStartThatGetsThroughAfterACooldownForgivesOneRefusal() {
+        val gate = GateTimes()
+        gate.limited(0); gate.limited(1_000); gate.limited(2_000)
+        assertEquals(120_000L, gate.coolingMs(2_000))
+        assertEquals(0L, gate.turn(122_000))
+        // Each cooldown that ends forgives one refusal, once: two are left, so the next is the third again.
+        gate.limited(123_000)
+        assertEquals(120_000L, gate.coolingMs(123_000))
+        assertEquals(0L, gate.turn(243_000))
+        assertEquals(0L, gate.turn(245_000))
+        gate.limited(246_000)
+        assertEquals(120_000L, gate.coolingMs(246_000))
+    }
+
+    @Test fun theDoorbellsViewRefusedOnceIsAskedAgainAfterFifteenSecondsThenTheMinute() {
+        assertEquals(listOf(15_000L, 60_000L, 120_000L), (1..3).map { cooldownMs(it, ring = true) })
+        val gate = GateTimes()
+        gate.limited(10_000, ring = true)
+        assertEquals(15_000L, gate.turn(10_000))
+        assertEquals(0L, gate.turn(25_000))
+        // Refused again straight after: one was forgiven as it got its turn, so this is the first again, once.
+        gate.limited(26_000, ring = true)
+        assertEquals(15_000L, gate.coolingMs(26_000))
+        gate.limited(27_000, ring = true)
+        assertEquals(60_000L, gate.coolingMs(27_000))
+    }
+
+    @Test fun theScreensStreamsStayUnderTheDoorbellsViewAndOnlyThere() {
+        assertEquals(CameraStreams.LINGER_MS, releaseLingerMs(linger = true, underRingView = false))
+        assertEquals(0L, releaseLingerMs(linger = false, underRingView = false))
+        // The screen under the view stopped: its streams stay past the view's own 2 minutes, for Back.
+        assertEquals(CameraStreams.RING_HOLD_MS, releaseLingerMs(linger = false, underRingView = true))
+        assertTrue(CameraStreams.RING_HOLD_MS > com.woodruff.tvexplorer.player.DoorbellActivity.AUTO_CLOSE_MS)
+        // A camera the view itself moved on from keeps the usual moment, not the hold.
+        assertEquals(CameraStreams.LINGER_MS, releaseLingerMs(linger = true, underRingView = true))
+    }
+
+    @Test fun anExtendGoogleCantTakeJustNowIsAskedAgainTwiceBeforeThePictureIsDropped() {
+        assertEquals(20_000L, extendRetryMs(1))
+        assertEquals(20_000L, extendRetryMs(2))
+        assertNull(extendRetryMs(3))
+        assertNull(extendRetryMs(0))
+    }
 }

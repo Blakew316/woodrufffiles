@@ -185,6 +185,22 @@ class AlertPictureRulesTest {
         assertEquals("picture 10", shelf.find(alert(session = "visit-10", event = "e-10"), 11L)?.picture)
     }
 
+    // ---- In the doorbell's view while its camera connects -------------------------------------------
+
+    @Test fun onlyAPictureOfThisMomentStandsInTheDoorbellsView() {
+        // Taken as the alert happened, come a few seconds ago: shown.
+        assertTrue(stillOfTheVisit(taken = t + 2_000, alertAt = t, cameAgoMs = 4_000))
+        assertTrue(stillOfTheVisit(taken = t - 30_000, alertAt = t, cameAgoMs = 0))
+        // The camera's kept still from minutes before the alert: it could be taken for the visitor.
+        assertFalse(stillOfTheVisit(taken = t - 31_000, alertAt = t, cameAgoMs = 4_000))
+        assertFalse(stillOfTheVisit(taken = t - 9 * 60_000, alertAt = t, cameAgoMs = 4_000))
+        // A Mac too old to say when it was taken: not shown.
+        assertFalse(stillOfTheVisit(taken = 0, alertAt = t, cameAgoMs = 4_000))
+        // An alert from over a minute ago isn't this ring.
+        assertTrue(stillOfTheVisit(taken = t, alertAt = t, cameAgoMs = 60_000))
+        assertFalse(stillOfTheVisit(taken = t, alertAt = t, cameAgoMs = 60_001))
+    }
+
     // ---- Its size on a card -------------------------------------------------------------------------
 
     @Test fun aPictureIsAsWideAsItIsAtItsCardsHeightSquareTo16By9() {

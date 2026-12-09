@@ -193,6 +193,7 @@ class CameraStream(private val context: Context, private val camera: Camera) {
      */
     private suspend fun keepUp(c: Connection, health: StreamHealth, start: StartLog) {
         var renewAt = clock() + EXTEND_EVERY_MS
+        var extendFailures = 0
         var stalled = false
         while (true) {
             if (withTimeoutOrNull(TICK_MS) { c.dropped.await() } != null) throw ConnectionLost()
@@ -222,8 +223,21 @@ class CameraStream(private val context: Context, private val camera: Camera) {
                 renewal = null
                 // Already finished, so this never waits (and can't be this coroutine's cancellation).
                 val renewed = runCatching { r.await() }
-                sessionId = renewed.getOrElse { e -> throw RenewalFailed(sessionId, e as? Exception ?: IllegalStateException(e)) }
-                renewAt = clock() + EXTEND_EVERY_MS
+                val e = renewed.exceptionOrNull()
+                if (e == null) {
+                    sessionId = renewed.getOrThrow()
+                    renewAt = clock() + EXTEND_EVERY_MS
+                    extendFailures = 0
+                } else {
+                    // The tiles hold back either way.
+                    if (e is RateLimited) Gate.limited()
+                    // Google couldn't take it just now (too many requests, or out of reach): the picture has a
+                    // minute left, so the extend is asked again shortly rather than the live picture dropped.
+                    val again = if (stopsOldSession(e)) null else extendRetryMs(++extendFailures)
+                    if (again == null) throw RenewalFailed(sessionId, e as? Exception ?: IllegalStateException(e))
+                    Log.w(TAG, "${camera.label}: extend failed (${e.message}); again in ${again / 1000} s")
+                    renewAt = clock() + again
+                }
             }
         }
     }
@@ -450,6 +464,12 @@ class CameraStream(private val context: Context, private val camera: Camera) {
     }
 
     companion object {
+        /**
+         * Until when (SystemClock.elapsedRealtime) Google's "too many requests" keeps every camera on this TV from
+         * starting; in the past, or 0: it doesn't. For a view to say so in place of minutes of "Connecting…".
+         */
+        val limitedUntil: StateFlow<Long> get() = Gate.limitedUntil
+
         private const val TAG = "CameraStream"
         private const val EXTEND_EVERY_MS = 4 * 60_000L
         /** How often the frames are judged. */
@@ -555,27 +575,31 @@ class CameraStream(private val context: Context, private val camera: Camera) {
 
     /**
      * Shared by every camera on this TV: new streams start one at a time a couple of seconds
-     * apart, and when Google says "too many requests" all of them wait it out together (1 minute,
-     * doubling up to 8) instead of each retrying on its own.
+     * apart, and when Google says "too many requests" all of them wait it out together (a minute,
+     * two from the third time running: [GateTimes]) instead of each retrying on its own.
      */
     private object Gate {
         private val lock = Mutex()
-        @Volatile private var nextStart = 0L
-        @Volatile private var cooldownUntil = 0L
-        @Volatile private var strikes = 0
+        private val times = GateTimes()
+        /** Until when (elapsedRealtime) every camera here holds off after "too many requests"; 0: it never has. */
+        val limitedUntil = MutableStateFlow(0L)
 
+        /** Waits for this stream's turn ([GateTimes.turn], asked again after each wait). */
         suspend fun awaitTurn() = lock.withLock {
-            val now = System.currentTimeMillis()
-            val wait = maxOf(nextStart, cooldownUntil) - now
-            if (wait > 0) delay(wait)
-            nextStart = System.currentTimeMillis() + 2_000L
-            // A stream got through after a cooldown: start forgiving.
-            if (cooldownUntil in 1..now) strikes = maxOf(0, strikes - 1)
+            while (true) {
+                val wait = times.turn(SystemClock.elapsedRealtime())
+                if (wait <= 0) break
+                delay(wait)
+            }
         }
 
         fun limited() {
-            strikes = minOf(strikes + 1, 4)
-            cooldownUntil = System.currentTimeMillis() + 60_000L * (1L shl (strikes - 1))
+            val now = SystemClock.elapsedRealtime()
+            times.limited(now, CameraStreams.ringViewUp)
+            limitedUntil.value = now + times.coolingMs(now)
         }
+
+        /** How much longer every camera here holds off after "too many requests"; 0: none. */
+        fun coolingMs(): Long = times.coolingMs(SystemClock.elapsedRealtime())
     }
 }

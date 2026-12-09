@@ -106,6 +106,72 @@ internal fun troubleSince(status: CameraStream.Status): Long = when (status) {
  */
 internal fun stopsOldSession(e: Throwable): Boolean = e !is RateLimited && !isNetworkFailure(e)
 
+// ---- Renewing Google's session ------------------------------------------------------------------
+
+/**
+ * How long to wait before asking Google again to extend a stream's session, after [failures] tries in a row that it
+ * couldn't take just now ("too many requests", or Google out of reach: not a refusal, [stopsOldSession]): 20 s, twice;
+ * null after that, when the connection is dropped and made again. The session is extended a minute before it ends, so
+ * both tries fit, and a picture that had a minute left keeps it: one refused extend used to drop it at once.
+ */
+internal fun extendRetryMs(failures: Int): Long? = if (failures in 1..2) 20_000L else null
+
+// ---- One stream starting at a time --------------------------------------------------------------
+
+/** New streams start this far apart on one TV. */
+internal const val START_GAP_MS = 2_000L
+
+/** The doorbell's view, refused once: asked again this soon (it is who's at the door), before the minute. */
+internal const val RING_FIRST_COOLDOWN_MS = 15_000L
+
+/**
+ * How long every camera on this TV holds off after Google says "too many requests" for the [strikes]th time running:
+ * a minute, as Google counts its limit by the minute, and two from the third time on. (It doubled up to eight minutes:
+ * a doorbell's view opened in that time said "Connecting…" for all of them.) While the doorbell's own view is up
+ * ([ring]) the first refusal waits 15 s: every device in the house asks Google at a ring, and the view that shows who
+ * is there shouldn't be the one parked for a minute by it.
+ */
+internal fun cooldownMs(strikes: Int, ring: Boolean = false): Long = when {
+    ring && strikes <= 1 -> RING_FIRST_COOLDOWN_MS
+    strikes <= 2 -> 60_000L
+    else -> 120_000L
+}
+
+/**
+ * When this TV may next ask Google for a stream, shared by every camera on it: starts go [START_GAP_MS] apart, and
+ * after "too many requests" all of them wait it out together ([cooldownMs]) instead of each trying by itself. Times
+ * are a steady clock's (SystemClock.elapsedRealtime: the TV's own steps as it wakes, and a wait ended early or ran
+ * on). The stream's turns are taken one at a time by its caller; [limited] may come from any thread.
+ */
+internal class GateTimes {
+    private var nextStart = 0L
+    private var cooldownUntil = 0L
+    private var strikes = 0
+
+    /**
+     * How long a start must still wait at [now]; 0: it goes now, and is counted. Asked again after each wait, as
+     * "too many requests" may have come meanwhile: a start that had already waited went through into it, was
+     * refused too, and doubled the wait for everyone.
+     */
+    @Synchronized fun turn(now: Long): Long {
+        val wait = maxOf(nextStart, cooldownUntil) - now
+        if (wait > 0) return wait
+        // A start after a cooldown that has ended: start forgiving.
+        if (cooldownUntil != 0L) { strikes = maxOf(0, strikes - 1); cooldownUntil = 0L }
+        nextStart = now + START_GAP_MS
+        return 0L
+    }
+
+    /** Google said "too many requests" at [now]; [ring]: while the doorbell's own view was up. */
+    @Synchronized fun limited(now: Long, ring: Boolean = false) {
+        strikes = minOf(strikes + 1, 3)
+        cooldownUntil = now + cooldownMs(strikes, ring)
+    }
+
+    /** How much longer the cooldown after "too many requests" lasts at [now]; 0: none. */
+    @Synchronized fun coolingMs(now: Long): Long = (cooldownUntil - now).coerceAtLeast(0L)
+}
+
 // ---- The TV's network addresses -----------------------------------------------------------------
 
 /** How long to wait for a public address after the first local one is found. */

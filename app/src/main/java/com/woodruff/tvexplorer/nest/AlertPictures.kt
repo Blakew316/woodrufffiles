@@ -101,11 +101,11 @@ object AlertPictures {
         val item = alert?.let { shelf.find(it, now) } ?: shelf.newest(camera, now) ?: return null
         val jpeg = item.jpeg ?: return null
         val bitmap = runCatching { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) }.getOrNull() ?: return null
-        return Large(bitmap, item.alert, item.taken)
+        return Large(bitmap, item.alert, item.taken, now - item.got)
     }
 
-    /** A picture as it came ([large]): the alert it was taken for, and when it was taken (0: not said). */
-    internal class Large(val bitmap: Bitmap, val alert: CameraAlert, val taken: Long)
+    /** A picture as it came ([large]): the alert it was taken for, when it was taken (0: not said), and how long ago it came. */
+    internal class Large(val bitmap: Bitmap, val alert: CameraAlert, val taken: Long, val cameAgoMs: Long)
 
     /** [text]'s JPEG: base64 (a data address's prefix allowed); null when it isn't one. */
     private fun jpeg(text: String): ByteArray? {

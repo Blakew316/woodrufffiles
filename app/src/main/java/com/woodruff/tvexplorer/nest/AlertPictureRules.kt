@@ -148,6 +148,16 @@ internal data class PictureSize(val width: Int, val height: Int)
 
 /** The narrowest and widest a card's picture is: square (a close-up is square to 4:3) to 16:9 (a camera's whole picture). */
 internal const val PICTURE_MIN_ASPECT = 1f
+/**
+ * Whether an alert's picture from the family's Mac may stand in the corner of the doorbell's view while its camera
+ * connects: taken at [taken] (0: the Mac didn't say) for an alert that happened at [alertAt] (both Google's and the
+ * Mac's time), and come [cameAgoMs] before the view looked. Only one from the moment: taken as the alert happened
+ * (the Mac's first picture can be the camera's kept still, minutes old, which could be taken for the visitor) and
+ * come within the last minute. A view that opens on black "Connecting…" had the visitor's picture all along.
+ */
+internal fun stillOfTheVisit(taken: Long, alertAt: Long, cameAgoMs: Long): Boolean =
+    taken > 0 && taken >= alertAt - 30_000 && cameAgoMs in 0..60_000
+
 internal const val PICTURE_MAX_ASPECT = 16f / 9f
 
 /** A [width] × [height] picture's box on a card, [boxHeight] high: as wide as the picture is at that height, square to 16:9. */

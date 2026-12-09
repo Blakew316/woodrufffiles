@@ -286,13 +286,19 @@ each TV screen and phone-app tab, light and dark (`gallery` job in the build wor
   frame seen from that camera. TVs Android marks as low-memory (usually 1 GB) use one at a time automatically.
   Each camera has one live stream shared by Home, the grid, full screen and the doorbell, so moving between them (or a
   ring) shows the picture at once; a stream no screen shows closes after about 10 s, and at once when Woodruff leaves
-  the screen or a video starts. A camera counts as live, and Home's tile says LIVE, only while its picture is moving.
+  the screen or a video starts. Under the doorbell's own camera over one of Woodruff's screens the screen's streams
+  stay, so the ring and Back ask nothing of Google. A camera counts as live, and Home's tile says LIVE, only while its picture is moving.
   Until its first picture comes it says *Connecting…* (so do full screen and the doorbell's camera), and a tile that
   joins a camera already streaming keeps its last picture until the live one is drawn. After 3 s without a frame the
   picture holds under a calm *Reconnecting…*, and after 30 s it says *Can't reach this camera right now*. The camera
   reconnects by itself: after 15 s without a frame (20 s before the first), when WebRTC gives the connection up, or at
   once if the TV's network came back after the picture stopped. It waits 5 s longer after each failure, up to 2
-  minutes, until its picture has run for a minute, so a camera that's off never floods Google with requests. WebRTC is
+  minutes, until its picture has run for a minute, so a camera that's off never floods Google with requests. New
+  streams start 2 s apart on a TV, and when Google says *too many requests* every camera there waits a minute (two
+  from the third time running; 15 s the first time while the doorbell's camera is up), which the doorbell's camera
+  says in words. A stream is renewed a minute before Google would end it, and a renewal Google can't take just then
+  is asked again twice, 20 s apart, before the picture is dropped. In full screen and in the doorbell's camera,
+  Left / Right start a camera's stream once they've rested on it for 0.4 s, not for every camera passed. WebRTC is
   loaded only once cameras are about to play: Home's live tiles, the Command center or a doorbell ring.
 - **Person and motion alerts**: with doorbell alerts set up, a person (on by default) or motion (off by default)
   seen by any camera pops up on every TV (*Person seen* · the camera's name), at most once per camera every 2 minutes,
@@ -301,8 +307,10 @@ each TV screen and phone-app tab, light and dark (`gallery` job in the build wor
   right after a TV started by itself, and Home shows the cameras straight away at start-up.
 - **Doorbell alerts**: when the Nest doorbell rings, every TV that's on shows it. Over Woodruff's own screens, its
   photo slideshow and (with *Pop-ups over other apps* allowed) Woodruff's screensaver, the doorbell's camera opens
-  full screen with its sound and says when it rang (*RANG AT 7:42 PM*). Back returns to what was showing, exactly as
-  it was; with no key pressed for 2 minutes the camera closes by itself. During a film in Woodruff's player a card at
+  full screen with its sound and says when it rang (*RANG AT 7:42 PM*). While it connects, the family's Mac's picture
+  of the alert shows in the corner (*From the alert · 7:42 PM*) if it is of that moment. Back returns to what was
+  showing, exactly as it was; with no key pressed for 2 minutes (counted again from when the picture came live) the
+  camera closes by itself. During a film in Woodruff's player a card at
   the top right says *Someone's at the door*, with the camera's name and *OK to look* under it, for 20 s: OK shows
   the camera live with sound (Left/Right for the others), and Back returns to the film; with no key pressed for 10
   minutes the camera closes by itself, back to the film paused. Over other apps it's a card for 25 s. While a ring's

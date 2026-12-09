@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -13,17 +14,28 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -35,7 +47,12 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
+import com.woodruff.tvexplorer.nest.AlertPictures
+import com.woodruff.tvexplorer.nest.CameraStream
 import com.woodruff.tvexplorer.nest.Doorbell
+import com.woodruff.tvexplorer.nest.stillOfTheVisit
 import com.woodruff.tvexplorer.nest.Nest
 import com.woodruff.tvexplorer.nest.NestStep
 import com.woodruff.tvexplorer.ui.components.rememberOfflineShown
@@ -53,7 +70,9 @@ import com.woodruff.tvexplorer.ui.screens.rangAt
 import com.woodruff.tvexplorer.ui.theme.ThemeSetting
 import com.woodruff.tvexplorer.ui.theme.TvExplorerTheme
 import com.woodruff.tvexplorer.util.NetworkWatch
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import java.text.DateFormat
 
@@ -62,8 +81,10 @@ import java.text.DateFormat
  * ([Origin]): the film (OK on the player's "Someone's at the door" card: the player keeps its place
  * underneath), Woodruff's slideshow, Woodruff as the TV's screensaver, or one of Woodruff's screens
  * (which stays exactly as it was underneath). Back returns there; Left / Right go through the other
- * cameras. A ring while it's up shows that camera, with the time it rang. It closes by itself 2
- * minutes after the last key press (over a film, 10 minutes, back to the film paused where it was),
+ * cameras. A ring while it's up shows that camera, with the time it rang. While its camera connects,
+ * the alert's picture from the family's Mac stands in the corner, said to be that and when, and when
+ * Google is limiting camera requests it says so. It closes by itself 2 minutes after the last key press
+ * or its picture first coming (over a film, 10 minutes, back to the film paused where it was),
  * and when it's left (Home, standby; not over a film, which waits for Back), so a camera nobody is
  * watching doesn't stream on with the doorbell's sound. While it's up, no update
  * restarts Woodruff under it ([com.woodruff.tvexplorer.update.OnScreen.Live]); one waiting goes in
@@ -78,6 +99,8 @@ class DoorbellActivity : ComponentActivity(), com.woodruff.tvexplorer.update.OnS
     /** Left for something else and not back: it goes (see onStop). */
     private val leave = Runnable { if (!isFinishing) finish() }
     private var origin = Origin.FILM
+    /** Whether [CameraStreams] has been told this view is up. */
+    private var ringViewSaid = false
     private var watch: Doorbell.Watch? = null
     /** The latest ring while it's up: the view switches to that camera. */
     private var asked by mutableStateOf<Doorbell.Ring?>(null)
@@ -109,6 +132,9 @@ class DoorbellActivity : ComponentActivity(), com.woodruff.tvexplorer.update.OnS
 
     override fun onStart() {
         super.onStart()
+        // Up: the screen under it keeps its cameras' streams (it stops after this starts), and a first refusal by
+        // Google waits 15 s.
+        if (!ringViewSaid) { ringViewSaid = true; com.woodruff.tvexplorer.nest.CameraStreams.ringView(true, origin == Origin.SCREEN) }
         main.removeCallbacks(leave)
         com.woodruff.tvexplorer.remote.TvScreen.attach(this)
         // Another ring while it's up: that camera, here (it's the notice; nothing pops up over it).
@@ -140,6 +166,8 @@ class DoorbellActivity : ComponentActivity(), com.woodruff.tvexplorer.update.OnS
     }
 
     override fun onStop() {
+        // Before the rest: what is still held under it and wasn't taken back (Woodruff left the screen) closes now.
+        if (ringViewSaid) { ringViewSaid = false; com.woodruff.tvexplorer.nest.CameraStreams.ringView(false, origin == Origin.SCREEN) }
         watch?.stop()
         watch = null
         main.removeCallbacks(autoClose)
@@ -168,8 +196,24 @@ class DoorbellActivity : ComponentActivity(), com.woodruff.tvexplorer.update.OnS
     }
 
     private fun armAutoClose() {
+        liveSeen = false
         main.removeCallbacks(autoClose)
         main.postDelayed(autoClose, autoCloseMs(origin))
+    }
+
+    /** Whether the picture has come live since the time to close was last counted from ([armAutoClose]). */
+    private var liveSeen = false
+
+    /**
+     * The picture came live: the time to close counts from now, once (not at each stall and recovery after). The
+     * wait for it (Google limiting camera requests, a doorbell waking) used the 2 minutes up, and the view closed
+     * as its picture came.
+     */
+    private fun cameLive() {
+        if (liveSeen || isFinishing || leaving || watch == null) return
+        main.removeCallbacks(autoClose)
+        main.postDelayed(autoClose, autoCloseMs(origin))
+        liveSeen = true
     }
 
     /** Away as Back does it: the pop-up's window animation, or the cover fading to black first. */
@@ -210,6 +254,30 @@ class DoorbellActivity : ComponentActivity(), com.woodruff.tvexplorer.update.OnS
         // thread): before that, a view Woodruff just started again isn't told they aren't.
         var checked by remember { mutableStateOf(checking?.isCompleted != false) }
         LaunchedEffect(Unit) { checking?.join(); checked = true }
+        // The alert's picture from the family's Mac for the camera on screen, if it's of this moment
+        // ([stillOfTheVisit]): in the corner at its own size while the camera connects, said to be the alert's.
+        // One that comes after the view opened (the usual order) is taken as it comes.
+        val stillOf = live?.name
+        val still by produceState<AlertPictures.Large?>(null, stillOf) {
+            value = null
+            val name = stillOf ?: return@produceState
+            suspend fun look() {
+                val found = withContext(Dispatchers.Default) { AlertPictures.large(name) }
+                if (found != null && stillOfTheVisit(found.taken, found.alert.at, found.cameAgoMs)) value = found
+            }
+            look()
+            AlertPictures.arrivals.collect { if (it.alert.camera == name) look() }
+        }
+        // Google said "too many requests": said plainly while it lasts (over 3 s: not the usual gap between starts).
+        val limitedUntil by CameraStream.limitedUntil.collectAsStateWithLifecycle()
+        val limited by produceState(false, limitedUntil) {
+            while (true) {
+                val left = limitedUntil - SystemClock.elapsedRealtime()
+                value = left > 3_000
+                if (left <= 0) break
+                delay(1_000)
+            }
+        }
         val focus = remember { FocusRequester() }
         // Android glides this screen in like a pop-up, and back out. With the TV's window animations
         // off it would just appear (and vanish going): its picture fades in from black instead, and
@@ -248,11 +316,15 @@ class DoorbellActivity : ComponentActivity(), com.woodruff.tvexplorer.update.OnS
                     cam == null -> "Connecting…"
                     else -> null
                 },
+                still = still?.let { s -> { m -> AlertStill(s, clock, m) } },
+                note = "Google is limiting camera requests. Trying again shortly.".takeIf { limited },
             ) { onPicture ->
                 // One video view for the whole visit, as full screen in the Command Center has: Left /
                 // Right (or another doorbell ringing) moves it to that camera's stream. A view per
                 // camera set its GL up on the main thread at every switch, holding up the next press.
-                live?.let { LiveVideo(it, audio = true, onPicture = onPicture) }
+                live?.let { LiveVideo(it, audio = true, onPicture = { p -> onPicture(p); if (p == CameraPicture.LIVE) cameLive() }) }
+                // Left / Right resting on the next camera: the last one's picture isn't left under its name meanwhile.
+                if (live != null && live != cam) Box(Modifier.fillMaxSize().background(Color.Black))
             }
             // Over everything, a layer of its own that fades: nothing is drawn again for it.
             if (cover != null) Box(
@@ -331,6 +403,7 @@ internal fun autoCloseMs(origin: DoorbellActivity.Origin): Long =
 @Composable
 internal fun DoorbellPage(
     eyebrow: String?, title: String, hint: String, message: String?,
+    still: (@Composable (Modifier) -> Unit)? = null, note: String? = null,
     picture: @Composable (onPicture: (CameraPicture) -> Unit) -> Unit,
 ) {
     var shown by remember { mutableStateOf(CameraPicture.NONE) }
@@ -339,5 +412,32 @@ internal fun DoorbellPage(
         if (message == null) picture { shown = it } else CameraWords(message)
         if (shown != CameraPicture.NONE && message == null) CameraScrim(Modifier.align(Alignment.TopStart))
         CameraCaption(eyebrow, title, hint, Modifier.align(Alignment.TopStart))
+        // With no picture of the camera's own yet ([still]: the alert's, in the corner), and why it's taking long ([note]).
+        if (shown == CameraPicture.NONE) still?.invoke(Modifier.align(Alignment.BottomEnd))
+        if (note != null && shown != CameraPicture.LIVE) Text(
+            note, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.align(Alignment.BottomStart).padding(start = 28.dp, bottom = 28.dp),
+        )
+    }
+}
+
+/**
+ * An alert's picture from the family's Mac in the corner of the doorbell's view while its camera connects: at
+ * about its own size (it's 720 px at most: stretched over the screen it was a blur), with what it is and when it
+ * was taken under it, so it's never taken for the live picture.
+ */
+@Composable
+private fun AlertStill(still: AlertPictures.Large, clock: DateFormat, modifier: Modifier) {
+    val image = remember(still) { still.bitmap.asImageBitmap() }
+    val aspect = (still.bitmap.width.toFloat() / still.bitmap.height.coerceAtLeast(1)).coerceIn(1f, 16f / 9f)
+    Column(modifier.padding(end = 28.dp, bottom = 28.dp), horizontalAlignment = Alignment.End) {
+        Image(
+            image, contentDescription = null, contentScale = ContentScale.Crop,
+            modifier = Modifier.height(200.dp).aspectRatio(aspect).clip(RoundedCornerShape(12.dp)),
+        )
+        Text(
+            "From the alert · ${clock.format(java.util.Date(still.taken))}", color = Color.White.copy(alpha = 0.8f),
+            style = MaterialTheme.typography.bodySmall, maxLines = 1, modifier = Modifier.padding(top = 6.dp),
+        )
     }
 }

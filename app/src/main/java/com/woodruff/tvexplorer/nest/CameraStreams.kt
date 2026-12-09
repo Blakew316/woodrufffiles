@@ -16,12 +16,33 @@ import org.webrtc.VideoSink
  * (which allows only a few camera requests a minute) sees far fewer.
  *
  * A stream no view shows stays up [LINGER_MS] in case the next screen shows it, then closes. It
- * closes at once when Woodruff leaves the screen (a film, another app, the screensaver). Main thread
- * only. Every WebRTC call stays in [CameraStream]; this only decides when a stream starts and stops.
+ * closes at once when Woodruff leaves the screen (a film, another app, the screensaver); under the
+ * doorbell's own view over one of Woodruff's screens it stays ([RING_HOLD_MS]), so the ring and Back
+ * cost Google no commands at all: every tile was stopped as the view opened and started again after.
+ * Main thread only. Every WebRTC call stays in [CameraStream]; this only decides when a stream starts and stops.
  */
 object CameraStreams {
     /** How long a stream no view shows stays up for the next screen. */
     const val LINGER_MS = 10_000L
+
+    /** The streams of the screen under the doorbell's own view stay this long for Back (the view closes itself after 2 minutes). */
+    internal const val RING_HOLD_MS = 2 * 60_000L + LINGER_MS
+
+    /** Doorbell views up now: all of them, and those over one of Woodruff's screens. */
+    private var ringViews = 0
+    private var ringViewsOverScreen = 0
+
+    /** Whether the doorbell's own view is up (read from any thread): a first "too many requests" then waits 15 s, not the minute. */
+    @Volatile var ringViewUp = false
+        private set
+
+    /** The doorbell's own view started ([on]) or stopped; [overScreen]: over one of Woodruff's screens, whose tiles' streams are kept. */
+    fun ringView(on: Boolean, overScreen: Boolean) {
+        val d = if (on) 1 else -1
+        ringViews = (ringViews + d).coerceAtLeast(0)
+        if (overScreen) ringViewsOverScreen = (ringViewsOverScreen + d).coerceAtLeast(0)
+        ringViewUp = ringViews > 0
+    }
 
     /** One view showing a camera; give it back with [release]. */
     class Hold internal constructor(internal val camera: String, val stream: CameraStream, internal val sink: VideoSink, internal var audio: Boolean) {
@@ -58,7 +79,7 @@ object CameraStreams {
         hold.released = true
         // Detached first: once that returns nothing draws into the view, which is released next.
         hold.stream.detach(hold.sink)
-        pool.release(hold.camera, hold.stream, if (linger) LINGER_MS else 0L)
+        pool.release(hold.camera, hold.stream, releaseLingerMs(linger, ringViewsOverScreen > 0))
     }
 
     /** Sound on or off for this view (the stream plays it while any view wants it). */
@@ -69,7 +90,10 @@ object CameraStreams {
     }
 
     /** Closes every stream no view shows right now ("one at a time" moving on, Woodruff leaving the screen). */
-    fun closeIdle() = pool.closeIdle()
+    fun closeIdle() {
+        // Not the streams kept under the doorbell's view (the screen under it stopping is what asks).
+        if (ringViewsOverScreen == 0) pool.closeIdle()
+    }
 
     /**
      * Any of Woodruff's screens stopping (a film starting, another app, the TV going to sleep) closes
@@ -89,6 +113,17 @@ object CameraStreams {
             override fun onActivityDestroyed(activity: Activity) {}
         })
     }
+}
+
+/**
+ * How long a stream stays after its last view let go: [CameraStreams.LINGER_MS] for a view off to another screen
+ * ([linger]), none for one whose screen stopped, except under the doorbell's own view over that screen
+ * ([underRingView]): then [CameraStreams.RING_HOLD_MS], as Back returns to the screen as it was.
+ */
+internal fun releaseLingerMs(linger: Boolean, underRingView: Boolean): Long = when {
+    linger -> CameraStreams.LINGER_MS
+    underRingView -> CameraStreams.RING_HOLD_MS
+    else -> 0L
 }
 
 /**
