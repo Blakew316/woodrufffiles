@@ -102,6 +102,27 @@ class StreamPoolTest {
         assertEquals(1, idle.closed)
     }
 
+    @Test fun closeIdleCanCloseAnotherWay() {
+        // "One at a time" moving on closes what's idle without telling Google to stop: its own close, not the usual.
+        val shown = open("door")
+        val idle = open("yard")
+        pool.release("yard", idle, 10_000)
+        val quietly = mutableListOf<Fake>()
+        pool.closeIdle { quietly += it }
+        assertEquals(listOf(idle), quietly)
+        assertEquals(0, idle.closed)
+        assertEquals(0, shown.closed)
+        assertTrue(timers.isEmpty())
+        assertEquals(setOf("door"), pool.running())
+        // Its wait was called off (the usual close never follows), and the camera starts afresh next time.
+        elapse()
+        assertEquals(0, idle.closed)
+        assertNotSame(idle, open("yard"))
+        // Every later close is the usual one again.
+        pool.release("door", shown, 0)
+        assertEquals(1, shown.closed)
+    }
+
     @Test fun aLateOrRepeatedReleaseChangesNothing() {
         val old = open("door")
         pool.release("door", old, 0)

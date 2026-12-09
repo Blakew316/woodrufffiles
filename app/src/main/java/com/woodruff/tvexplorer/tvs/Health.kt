@@ -263,6 +263,14 @@ data class HealthFacts(
      * Continue watching and ✓s aren't shared until it signs in again.
      */
     val shareNeedsSignIn: Boolean = false,
+    /**
+     * How long this TV has not been listening for camera alerts though it's meant to: its cameras are signed in and
+     * the family's alerts are set up, and its listener isn't running ([com.woodruff.tvexplorer.nest.Doorbell.notListeningMs]).
+     * null while it listens, or where it isn't meant to.
+     */
+    val notListeningMs: Long? = null,
+    /** Whether the phone connection is on (the listener starts and stops with it): the warning says which it is. */
+    val phoneConnectionOn: Boolean = true,
 )
 
 // ---- The report -----------------------------------------------------------------------------
@@ -439,6 +447,25 @@ internal fun permissionDetail(tv: String) = "Woodruff needs this to install its 
 internal fun popUpsDetail(tv: String) = "Woodruff needs this to show a camera alert over another app, and to open again where it was after an update. On $tv: Settings → Advanced → Pop-ups over other apps."
 /** What to do when alerts can't show over other apps, for its attention item (the phone shows it under the item). */
 internal fun popUpsFix(tv: String) = "A camera alert or the doorbell shows only while Woodruff is on screen, and Woodruff doesn’t open again after an update. On $tv, open Settings → Advanced and turn on Pop-ups over other apps."
+/**
+ * A TV that should be listening for camera alerts and isn't says so only after this long, up and down: Woodruff
+ * starts listening once the TV has a network, which takes a while after it turns on.
+ */
+internal const val NOT_LISTENING_AFTER_MS = 2 * 60_000L
+
+/**
+ * Whether the report says this TV isn't listening for camera alerts: it's meant to and hasn't been for [downMs]
+ * ([HealthFacts.notListeningMs]; null: it listens, or isn't meant to), two minutes at least without a break, and
+ * Woodruff has run that long too ([uptimeMs]), so a TV that just turned on doesn't warn.
+ */
+internal fun notListening(downMs: Long?, uptimeMs: Long): Boolean =
+    downMs != null && downMs >= NOT_LISTENING_AFTER_MS && uptimeMs >= NOT_LISTENING_AFTER_MS
+
+/** What to do about a TV that isn't listening for camera alerts: its attention item's about, and its Doorbell alerts row's. */
+internal fun notListeningDetail(tv: String, phoneConnectionOn: Boolean) =
+    if (phoneConnectionOn) "No doorbell or camera alert shows on $tv until it listens again. Woodruff starts it again by itself in a few minutes."
+    else "No doorbell or camera alert shows on $tv while its phone connection is off. Open Woodruff on $tv to start it."
+
 internal fun spaceDetail(tv: String) = "Updates and saved posters need room. Free some in Storage & apps on $tv."
 /** The about text of "progress isn't shared with the family": where [tv] signs in to Google Drive again. */
 internal fun shareDetail(tv: String) = "Sign in to Google Drive again and leave every box ticked. On $tv: Settings → Accounts."
@@ -529,7 +556,8 @@ private val AREAS = mapOf(
 /**
  * The report for [f], every word included, at [clock]'s now. "Needs attention" is decided here
  * and nowhere else, by the seven rules of health-tv.md §3.1 (rule 7, a link that stopped working,
- * is the hub's to tell: see [TvHealthKind.REFUSED]).
+ * is the hub's to tell: see [TvHealthKind.REFUSED]), and one since: a TV that isn't listening for
+ * camera alerts ([notListening]).
  */
 fun buildHealth(f: HealthFacts, clock: HealthClock): HealthReport {
     val now = clock.now
@@ -603,7 +631,11 @@ fun buildHealth(f: HealthFacts, clock: HealthClock): HealthReport {
     val lowSpace = f.freeBytes != null && f.freeBytes < GIB
     if (lowSpace) items += HealthItem("space.low", "only ${Format.bytes(f.freeBytes!!)} is free", spaceDetail(tv), "none")
     // Only what a person has to fix: hearing it through another TV, or no doorbell set up, is information.
-    if (f.doorbell.attention) items += HealthItem("doorbell.failing", "doorbell alerts aren’t working", f.doorbell.detail ?: f.doorbell.text, "none")
+    // Meant to listen and not listening for two minutes: its own item, and the row turns amber with what to do.
+    val deaf = notListening(f.notListeningMs, f.uptimeMs)
+    val doorbell = if (deaf) f.doorbell.copy(detail = notListeningDetail(tv, f.phoneConnectionOn), attention = true) else f.doorbell
+    if (deaf) items += HealthItem("doorbell.notListening", "this TV isn’t listening for camera alerts", notListeningDetail(tv, f.phoneConnectionOn), "none")
+    else if (f.doorbell.attention) items += HealthItem("doorbell.failing", "doorbell alerts aren’t working", f.doorbell.detail ?: f.doorbell.text, "none")
 
     val closed = if (f.exits == null || f.sdk < 30) null else {
         val shown = recent.maxByOrNull { it.at }
@@ -631,7 +663,7 @@ fun buildHealth(f: HealthFacts, clock: HealthClock): HealthReport {
         installPermission = f.installAllowed?.let { PermissionRow(it, if (it) "Allowed" else "Not allowed", notAllowed) },
         popUps = popUps?.let { PermissionRow(it, if (it) "Allowed" else "Not allowed", noPopUps) },
         signIns = signIns,
-        doorbell = f.doorbell,
+        doorbell = doorbell,
         lastCrash = crash?.let { c ->
             val text = scrubbed(c.report)
             CrashRow(c.at, clock.stamp(c.at), c.at > week, crashSummary(text), text.lines().map { it.trim() }.filter { it.isNotEmpty() }.take(3).joinToString("\n"), text.take(6_000))

@@ -982,9 +982,9 @@ private fun CamerasPanel(vm: MainViewModel, modifier: Modifier) {
         }
     }
     // "One at a time" (and low-memory TVs): one tile streams, moving on every two minutes; the others
-    // show their last frame. The tile you're on always plays. (Each move stops one stream and starts
-    // another, and Google allows only so many commands a minute: every minute, that cost twice what
-    // four live tiles do. It moves on before a renewal would be due.)
+    // show their last frame. The tile you're on always plays. (Each move starts one stream, and Google
+    // allows only so many commands a minute: the stream it leaves isn't told to stop, and it moves on
+    // before a renewal would be due, so it costs half what four live tiles do.)
     val mode = Appearance.homeCameras
     val rotate = mode == Appearance.HomeCameras.ROTATE || (lowRam && mode == Appearance.HomeCameras.ALL)
     var turn by remember { mutableIntStateOf(0) }
@@ -994,8 +994,13 @@ private fun CamerasPanel(vm: MainViewModel, modifier: Modifier) {
     val shown = cams.take(4)
     val rotating = if (rotate && liveTiles && state.step == NestStep.CONNECTED) rotatingTile(shown.map { it.name }, focusedCam, turn) else null
     // When it moves on, the camera it was showing closes now instead of staying up for another
-    // screen, so one at a time really is one (as are any still up from the Command center).
-    LaunchedEffect(rotating) { if (rotating != null) CameraStreams.closeIdle() }
+    // screen, so one at a time really is one (as are any still up from the Command center). Moved on
+    // from another tile, Google isn't told to stop the one it leaves: its session ends by itself.
+    val rotatedFrom = remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(rotating) {
+        if (rotating != null) CameraStreams.closeIdle(stop = !com.woodruff.tvexplorer.nest.movedOn(rotatedFrom.value, rotating))
+        rotatedFrom.value = rotating
+    }
     // Offline (no working network, or Google unreachable listing them) for longer than the grace:
     // the tiles keep their last pictures with OFFLINE, and no stream is started that can't connect.
     val networkUp by com.woodruff.tvexplorer.util.NetworkWatch.online.collectAsStateWithLifecycle()

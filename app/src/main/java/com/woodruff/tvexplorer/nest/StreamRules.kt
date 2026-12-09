@@ -15,7 +15,8 @@ internal const val DROP_AFTER_MS = 15_000L
 
 /**
  * No first frame this long after Google answered: the connection is dropped and made again. Longer
- * than [DROP_AFTER_MS]: a battery doorbell wakes up before it sends its first picture.
+ * than [DROP_AFTER_MS]: the link to the camera is still being made in that time. (It was set for a battery
+ * doorbell waking up; none of the family's cameras runs on battery, and the longer wait costs nothing.)
  */
 internal const val FIRST_FRAME_LIMIT_MS = 20_000L
 
@@ -153,10 +154,26 @@ internal const val MINUTE_BUDGET = 8
 internal const val STOP_ROOM = 4
 
 /**
- * "One at a time": the live tile moves on this often. Every minute, a stop and a start each time cost twice what four
- * live tiles' renewals do; at two minutes it costs the same, and the stream it leaves is closed before a renewal is due.
+ * "One at a time": the live tile moves on this often. Each move is one start and nothing else: the stream it leaves
+ * is closed here and Google isn't told to stop it ([sendsStop]), so its session ends by itself within five minutes,
+ * and it moves on before a renewal is due. That is one command every two minutes, half what four live tiles'
+ * renewals cost. (With the stop it used to send as well, it cost the same as they do.)
  */
 internal const val ROTATE_EVERY_MS = 120_000L
+
+/**
+ * Whether "one at a time" just moved on: the live tile was [was] and is [now], another camera. Not as the tiles
+ * start or stop being live (either is null), when a stream that closes is any other closing stream.
+ */
+internal fun movedOn(was: String?, now: String?): Boolean = was != null && now != null && was != now
+
+/**
+ * Whether a closing stream tells Google to stop its [session]: there is one, the close [asked] for it (not "one at a
+ * time" moving on: [movedOn]) and the minute has [room] ([GateTimes.stopNow], asked last, as it counts the stop). A
+ * stop that isn't sent costs nothing: Google ends the session by itself within five minutes, and none of the
+ * family's cameras runs on battery.
+ */
+internal fun sendsStop(session: String?, asked: Boolean, room: () -> Boolean): Boolean = session != null && asked && room()
 
 private const val MINUTE_MS = 60_000L
 
@@ -188,6 +205,8 @@ internal class GateTimes {
      * command went out by this TV's clock, oldest first ([heard]).
      */
     private val others = HashMap<String, LongArray>()
+    /** Which TV told this one what it knows of each of [others], where one did ([heard]'s via): it isn't told it back. */
+    private val tellers = HashMap<String, String>()
 
     /** How long until the last minute has room for another command at [now]; 0: it has. */
     private fun fullForMs(now: Long, room: Int): Long {
@@ -199,6 +218,7 @@ internal class GateTimes {
     private fun household(now: Long): LongArray {
         while (sent.isNotEmpty() && now - sent.first() >= MINUTE_MS) sent.removeFirst()
         others.entries.removeAll { it.value.isEmpty() || now - it.value.last() >= MINUTE_MS }
+        tellers.keys.retainAll(others.keys)
         if (others.isEmpty()) return sent.toLongArray()
         val all = ArrayList<Long>(sent)
         for (at in others.values) for (t in at) if (now - t < MINUTE_MS) all += t
@@ -207,38 +227,71 @@ internal class GateTimes {
     }
 
     /**
-     * Everything this TV knows of the last minute at [now], for telling the linked TVs: its own commands under [me]
+     * Everything this TV knows of the last minute at [now], for telling another device: its own commands under [me]
      * and each other device's under its own name, each as how long ago it went out (ms; clocks differ, ages don't).
      * A device with none isn't listed.
+     *
+     * Told to the linked TV [to], its own commands are left out, and so is what it told this TV itself ([heard]'s
+     * via): it knows those. Answering a device that just told [has], what that shows it knows already is left out
+     * too, so its own commands aren't sent back to it: only what would be news to it ([isNews]) is.
      */
-    @Synchronized fun known(me: String, now: Long): Map<String, List<Long>> {
+    @Synchronized fun known(me: String, now: Long, to: String? = null, has: Map<String, List<Long>> = emptyMap()): Map<String, List<Long>> {
         household(now)
         val all = LinkedHashMap<String, List<Long>>()
         if (sent.isNotEmpty()) all[me] = sent.map { now - it }
-        for ((who, at) in others) if (who != me) at.filter { now - it < MINUTE_MS }.takeIf { it.isNotEmpty() }?.let { list -> all[who] = list.map { now - it } }
+        for ((who, at) in others) {
+            if (who == me || (to != null && (who == to || tellers[who] == to))) continue
+            at.filter { now - it < MINUTE_MS }.takeIf { it.isNotEmpty() }?.let { list -> all[who] = list.map { now - it } }
+        }
+        for ((who, ages) in has) {
+            val mine = all[who] ?: continue
+            if (!isNews(mine.map { now - it }.sorted(), times(ages, now))) all.remove(who)
+        }
         return all
+    }
+
+    /** [ages] at [now] as times on this TV's clock, oldest first: those of the last minute, the newest [HEARD_MAX]. */
+    private fun times(ages: List<Long>, now: Long): List<Long> =
+        ages.asSequence().filter { it in 0 until MINUTE_MS }.map { now - it }.sorted().toList().takeLast(HEARD_MAX)
+
+    /**
+     * Whether the commands [at] tell more than [had] (both times, oldest first): a newer command, or more at the same
+     * moment. A telling passed on by another TV can be older than the device's own, which is no news.
+     */
+    private fun isNews(at: List<Long>, had: List<Long>): Boolean {
+        if (at.isEmpty()) return false
+        if (had.isEmpty()) return true
+        val newer = at.last() - had.last()
+        return newer > SAME_MOMENT_MS || (newer >= -SAME_MOMENT_MS && at.size > had.size)
     }
 
     /**
      * [from] (another TV, the family's Mac) sent commands [ages] ms ago, as it or a TV between told at [now]. Kept
-     * when it tells of a newer command than what's known of [from], or of more at the same moment: a telling passed
-     * on by another TV can be older than the device's own. Whether it changed what this TV knows (then it's worth
-     * passing on).
+     * when it tells of a newer command than what's known of [from], or of more at the same moment ([isNews]). Whether
+     * it changed what this TV knows (then it's worth passing on). [via]: the linked TV whose answer said so, which
+     * isn't told it back ([known]).
      */
-    @Synchronized fun heard(from: String, ages: List<Long>, now: Long): Boolean {
+    @Synchronized fun heard(from: String, ages: List<Long>, now: Long, via: String? = null): Boolean {
         household(now)
-        val at = ages.asSequence().filter { it in 0 until MINUTE_MS }.map { now - it }.sorted().toList().takeLast(HEARD_MAX)
+        val at = times(ages, now)
         if (at.isEmpty() || from.isBlank()) return false
         val had = others[from]?.filter { now - it < MINUTE_MS }.orEmpty()
         if (had.isEmpty()) {
             if (from !in others && others.size >= HEARD_FROM_MAX) return false
-        } else {
-            val newer = at.last() - had.last()
-            if (newer < -SAME_MOMENT_MS) return false
-            if (newer <= SAME_MOMENT_MS && at.size <= had.size) return false
-        }
+        } else if (!isNews(at, had)) return false
         others[from] = at.toLongArray()
+        if (via != null) tellers[from] = via else tellers.remove(from)
         return true
+    }
+
+    /**
+     * Counts what [told] says each device sent ([heard]), but for this TV's own ([me]): nobody knows those better.
+     * Whether any of it was news.
+     */
+    @Synchronized fun take(me: String, told: Map<String, List<Long>>, now: Long, via: String? = null): Boolean {
+        var news = false
+        for ((who, ages) in told) if (who != me && heard(who, ages, now, via)) news = true
+        return news
     }
 
     /** A renewal (or a stop that has to go) went out at [now]: counted. */

@@ -26,7 +26,8 @@ import java.util.TimeZone
 
 /**
  * This TV's health report ([buildHealth]), from facts it already holds: each sign-in's state
- * ([SignIns]), how it hears the doorbell ([Doorbell.alerts], the words Settings → Advanced shows),
+ * ([SignIns]), how it hears the doorbell ([Doorbell.alerts], the words Settings → Advanced shows)
+ * and how long it hasn't been listening though it should ([Doorbell.notListeningMs]),
  * the update state, how this copy was installed, the last crash ([CrashLog]) and
  * Android's reasons for closing Woodruff ([ExitReasons]), free space and which shared keys are saved
  * (never their values). Every read is cheap, but some ask Android's services or the disk: build it
@@ -149,6 +150,8 @@ object Health {
                 tmdb = Tmdb.hasKey(c),
             ),
             shareNeedsSignIn = runCatching { com.woodruff.tvexplorer.cloud.FamilySync.sharingRefused(c) }.getOrDefault(false),
+            notListeningMs = runCatching { Doorbell.notListeningMs(c) }.getOrNull(),
+            phoneConnectionOn = com.woodruff.tvexplorer.server.TransferService.state.value.on,
         )
     }
 

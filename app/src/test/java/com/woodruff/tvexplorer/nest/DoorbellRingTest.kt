@@ -58,7 +58,7 @@ class DoorbellRingTest {
         assertEquals(before + 1, Notices.items.value.size)
     }
 
-    @Test fun aBatteryDoorbellsFollowUpDoesntRingButTheNextVisitDoes() {
+    @Test fun aDoorbellsFollowUpDoesntRingButTheNextVisitDoes() {
         Notices.load(app)
         var t = 1_800_000_000_000L
         Doorbell.clock = { t }

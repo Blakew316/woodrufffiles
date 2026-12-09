@@ -21,6 +21,16 @@ class TransferServicePlanTest {
         assertEquals(NextStep.WAIT, nextStep(open = true, alive = false, shownAt = null, address = null))
     }
 
+    @Test fun theChecksStartACameraAlertsListenerThatIsntRunning() {
+        // It never started, or ended by itself, while the phone connection runs: the next check starts it.
+        assertTrue(startsListener(live = true, listening = false))
+        // Listening already: left alone (starting it again would begin its connection over).
+        assertEquals(false, startsListener(live = true, listening = true))
+        // A phone connection that was stopped, or replaced by a newer one, starts nothing.
+        assertEquals(false, startsListener(live = false, listening = false))
+        assertEquals(false, startsListener(live = false, listening = true))
+    }
+
     @Test fun anAddressOpensItOnce() {
         assertEquals(NextStep.OPEN, nextStep(open = false, alive = false, shownAt = null, address = home))
         assertEquals(NextStep.STAY, nextStep(open = true, alive = true, shownAt = home, address = home))

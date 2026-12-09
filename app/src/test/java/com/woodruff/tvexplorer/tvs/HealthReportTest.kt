@@ -286,6 +286,68 @@ class HealthReportTest {
         assertEquals("Only 600 MB is free, and doorbell alerts aren’t working.", r.sentence)
     }
 
+    @Test fun aTvThatIsntListeningForCameraAlertsSaysSoAfterTwoMinutes() {
+        val stopped = bell(listening = DoorbellListening.Stopped)
+        // Meant to listen (cameras signed in, alerts set up), and not listening for two minutes.
+        val r = report(facts(doorbell = stopped).copy(notListeningMs = 2 * MIN))
+        assertEquals(listOf("doorbell.notListening"), ids(r))
+        assertEquals("this TV isn’t listening for camera alerts", r.attention[0].words)
+        assertEquals("No doorbell or camera alert shows on Den until it listens again. Woodruff starts it again by itself in a few minutes.", r.attention[0].detail)
+        assertEquals("none", r.attention[0].fix)
+        assertEquals("This TV isn’t listening for camera alerts.", r.sentence)
+        assertEquals(HealthSummary("attention", 1, "This TV isn’t listening for camera alerts"), r.summary)
+        // Its Doorbell alerts row is amber with the same words under it.
+        assertEquals("Not listening", r.doorbell.text)
+        assertEquals(DoorbellState.OFF, r.doorbell.state)
+        assertTrue(r.doorbell.attention)
+        assertEquals(r.attention[0].detail, r.doorbell.detail)
+
+        // Not before two minutes without a break, and not until Woodruff has run two minutes: a TV turning on
+        // listens once it has a network.
+        assertTrue(report(facts(doorbell = stopped).copy(notListeningMs = 2 * MIN - 1)).good)
+        assertTrue(report(facts(doorbell = stopped).copy(notListeningMs = 0)).good)
+        assertTrue(report(facts(doorbell = stopped).copy(notListeningMs = 10 * MIN, uptimeMs = 2 * MIN - 1)).good)
+        assertEquals(listOf("doorbell.notListening"), ids(report(facts(doorbell = stopped).copy(notListeningMs = 10 * MIN, uptimeMs = 2 * MIN))))
+        // Where it isn't meant to listen (alerts off there, or its cameras not signed in), or it listens: never.
+        assertTrue(report(facts(doorbell = stopped)).good)
+        assertTrue(report(facts(doorbell = bell(subscription = false, cameras = false, listening = DoorbellListening.Stopped))).good)
+        assertTrue(report(facts(doorbell = bell(cameras = false, from = "Living Room", listening = DoorbellListening.Stopped))).good)
+        assertFalse(report(facts(doorbell = stopped)).doorbell.attention)
+
+        // With the phone connection off there (the listener stops with it), the words say what starts it.
+        val off = report(facts(doorbell = stopped).copy(notListeningMs = HOUR, phoneConnectionOn = false))
+        assertEquals("No doorbell or camera alert shows on Den while its phone connection is off. Open Woodruff on Den to start it.", off.attention.single().detail)
+        // One item, not two, where the row had its own trouble before it stopped.
+        assertEquals(listOf("doorbell.notListening"), ids(report(facts(doorbell = bell(listening = DoorbellListening.Refused)).copy(notListeningMs = 5 * MIN))))
+        // And after the space item, where the doorbell's own item goes.
+        assertEquals(listOf("space.low", "doorbell.notListening"), ids(report(facts(doorbell = stopped, freeBytes = 600L * 1024 * 1024).copy(notListeningMs = 5 * MIN))))
+    }
+
+    @Test fun theNotListeningWarningTravelsAsEveryOtherDoes() {
+        val r = report(facts(name = "Den", doorbell = bell(listening = DoorbellListening.Stopped)).copy(notListeningMs = 3 * MIN))
+        val json = JSONObject(r.toJson().toString())
+        // What the phone and the Mac read from this TV, or from its hub: nothing new in its shape.
+        assertEquals("attention", json.getString("status"))
+        assertEquals("This TV isn’t listening for camera alerts.", json.getString("sentence"))
+        val item = json.getJSONArray("attention").getJSONObject(0)
+        assertEquals(1, json.getJSONArray("attention").length())
+        assertEquals(setOf("id", "words", "detail", "fix"), item.keys().asSequence().toSet())
+        assertEquals("doorbell.notListening", item.getString("id"))
+        assertEquals("This TV isn’t listening for camera alerts", item.getString("words"))
+        assertEquals("No doorbell or camera alert shows on Den until it listens again. Woodruff starts it again by itself in a few minutes.", item.getString("detail"))
+        assertEquals("none", item.getString("fix"))
+        val row = json.getJSONObject("signIns").getJSONObject("doorbell")
+        assertEquals(setOf("state", "text", "attention", "detail"), row.keys().asSequence().toSet())
+        assertEquals("off", row.getString("state"))
+        assertEquals("Not listening", row.getString("text"))
+        assertTrue(row.getBoolean("attention"))
+        assertEquals(item.getString("detail"), row.getString("detail"))
+        // The summary in /api/status and /api/tvs.
+        assertEquals("""{"status":"attention","count":1,"first":"This TV isn’t listening for camera alerts"}""", r.summary.toJson().toString())
+        // And a hub passes it on word for word.
+        assertEquals(r, HealthReport.fromJson(json))
+    }
+
     @Test fun itemsComeInTheSpecsOrder() {
         val r = report(facts(
             signIns = HealthGrant.entries.associateWith { SignInFact(SignInState.SIGNED_IN) } + (HealthGrant.PHOTOS to SignInFact(SignInState.EXPIRED)),

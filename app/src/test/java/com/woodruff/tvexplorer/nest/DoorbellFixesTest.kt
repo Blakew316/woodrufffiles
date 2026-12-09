@@ -111,7 +111,7 @@ class DoorbellFixesTest {
         val before = Visits()
         assertTrue(before.admit(door, "visit-1", "doorbell", now))
         assertTrue(before.admit(door, "visit-2", "person", now))
-        // Woodruff restarted (an update): the battery doorbell's follow-up 45 s later doesn't ring again.
+        // Woodruff restarted (an update): the doorbell's follow-up 45 s later doesn't ring again.
         val after = Visits().apply { restore(before.saved(), now + 45_000) }
         assertFalse(after.admit(door, "visit-1", "doorbell", now + 45_000))
         assertFalse(after.admit(door, "visit-2", "person", now + 45_000))

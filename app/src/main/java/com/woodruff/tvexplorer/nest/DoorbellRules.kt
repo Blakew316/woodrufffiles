@@ -193,7 +193,7 @@ internal class SeenMessages(private val max: Int = 300, private val keepMs: Long
 
 /**
  * One visit, one ring. Google sends several messages about one visit (Nest's eventSessionId): a
- * battery doorbell's press, and about 45 s later the same press again with its clip. A visit rings
+ * doorbell's press, and about 45 s later the same press again with its clip. A visit rings
  * at most once, and once it has rung, no person or motion card follows it; a person seen before the
  * press still shows, and the press still rings. Each kind shows once per visit, and motion after a
  * person in the same visit is that person moving: no card of its own. It's the same on every TV,
@@ -201,7 +201,7 @@ internal class SeenMessages(private val max: Int = 300, private val keepMs: Long
  * visit both ways rings once. Events without a visit (older devices) are always new here: the
  * per-camera pause in [Doorbell.ring] covers them, and only them. The last [max] visits are
  * remembered, each for [keepMs] (a day), and kept in the TV's settings too ([saved], [restore]): a
- * battery doorbell's follow-up arriving after Woodruff restarted (an update) doesn't ring again.
+ * doorbell's follow-up arriving after Woodruff restarted (an update) doesn't ring again.
  */
 internal class Visits(private val max: Int = 200, private val keepMs: Long = 24 * 60 * 60_000L) {
     /** A visit: when it was first seen (this TV's clock) and the kinds shown in it. */
@@ -408,7 +408,11 @@ internal fun cleanSession(session: String?): String? = session?.trim()?.take(200
 sealed interface DoorbellListening {
     /** Not pulling: nothing set up, the cameras aren't connected here, the TV is asleep, or not pulled yet. */
     data object Idle : DoorbellListening
-    /** Not listening at all: not started (Woodruff waiting for the network, or without its phone connection), or stopped. */
+    /**
+     * Not listening at all: not started (Woodruff waiting for the network, or without its phone connection), stopped
+     * with the phone connection, or ended by itself. For over two minutes where the TV is meant to listen, its health
+     * says so ([notListeningFor]).
+     */
     data object Stopped : DoorbellListening
     /** On this TV's own subscription. */
     data object Own : DoorbellListening
@@ -490,6 +494,33 @@ internal fun doorbellAlerts(
         }
         else -> off
     }
+}
+
+/**
+ * How long this TV has not been listening for camera alerts though it's meant to, at [now]: its cameras are signed in
+ * here ([camerasHere]) and the family's alerts are set up ([subscription]), and its listener hasn't run since
+ * [downSince] (null: it runs). null where it listens, or isn't meant to: a TV without the cameras hears alerts through
+ * the TV linked to it, and one with no subscription has alerts off. Times are SystemClock.elapsedRealtime.
+ */
+internal fun notListeningFor(subscription: Boolean, camerasHere: Boolean, downSince: Long?, now: Long): Long? =
+    if (subscription && camerasHere && downSince != null) (now - downSince).coerceAtLeast(0L) else null
+
+/**
+ * Since when this TV's listener hasn't run, for [notListeningFor]: from [since] at first (the start of Woodruff, when
+ * nothing has started it yet) until it [started], and again from when it went [down] (stopped with the phone
+ * connection, or ended by itself), counted from the first time that's said: two minutes without a break is what its
+ * health waits for. While the phone connection [waits] for a network nothing can start the listener, so the time
+ * starts over, and counts from when there is one: a router back after a power cut isn't a listener that stopped.
+ * Times are SystemClock.elapsedRealtime. One thread at a time changes it ([Doorbell]'s lock); any reads it.
+ */
+internal class ListenerDown(since: Long) {
+    /** null while the listener runs. */
+    @Volatile var since: Long? = since
+        private set
+
+    fun started() { since = null }
+    fun down(now: Long) { if (since == null) since = now }
+    fun waits(now: Long) { if (since != null) since = now }
 }
 
 /** The family's person / motion choice as the TVs share it: "person=1;motion=0". */

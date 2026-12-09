@@ -166,12 +166,12 @@ object Doorbell {
      */
     private val seen = SeenMessages()
     @Volatile private var seenRead = false
-    /** The visits shown ([Visits]): kept on disk too, so a battery doorbell's follow-up after a restart doesn't ring again. */
+    /** The visits shown ([Visits]): kept on disk too, so a doorbell's follow-up after a restart doesn't ring again. */
     private val visits = Visits()
     @Volatile private var visitsRead = false
     /**
      * The time a ring is judged by (pauses, visits, freshness): the TV's clock, which tests move on
-     * (a battery doorbell's follow-up 45 s later, past the 30 s pause).
+     * (a doorbell's follow-up 45 s later, past the 30 s pause).
      */
     @VisibleForTesting internal var clock: () -> Long = System::currentTimeMillis
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -596,6 +596,12 @@ object Doorbell {
     @Synchronized fun stop() {
         job?.cancel()
         job = null
+        down()
+    }
+
+    /** Not listening from now: said so in Settings, and after two minutes in the TV's health ([notListeningMs]). */
+    private fun down() {
+        downtime.down(android.os.SystemClock.elapsedRealtime())
         _listening.value = DoorbellListening.Stopped
         _status.value = null
     }
@@ -610,7 +616,49 @@ object Doorbell {
         // Google kept meanwhile is a backlog. Started again while listening, it's still listening.
         if (job == null) listeningSince = android.os.SystemClock.elapsedRealtime()
         job?.cancel()
-        job = scope.launch { listen(app) }
+        downtime.started()
+        val mine = scope.launch { listen(app) }
+        job = mine
+        // It never ends by itself, but for being cancelled from inside (a wait it was in given up elsewhere), which
+        // nothing reports: it then read "Watching" for good with nothing listening. Now it is down, and says so.
+        mine.invokeOnCompletion { ended(mine) }
+    }
+
+    /** The listener [mine] ended: unless it was stopped or started again meanwhile (then that one counts), it's down. */
+    @Synchronized private fun ended(mine: Job) {
+        if (job !== mine) return
+        job = null
+        down()
+        Log.w("Doorbell", "the listener ended by itself")
+    }
+
+    /** Whether the listener runs now ([start], until [stop] or its own end). */
+    @Synchronized fun runs(): Boolean = job?.isActive == true
+
+    /**
+     * The phone connection is waiting for a network, so nothing can start the listener yet: the time not listening
+     * ([notListeningMs]) counts from when there is one. A router back after a power cut isn't a listener that stopped.
+     */
+    @Synchronized fun waitsForNetwork() = downtime.waits(android.os.SystemClock.elapsedRealtime())
+
+    /**
+     * Since when the listener hasn't run ([ListenerDown]): from the start of the app, as nothing has started it yet
+     * then (it starts with the phone connection, once there's a network).
+     */
+    private val downtime = ListenerDown(runCatching { android.os.Process.getStartElapsedRealtime() }.getOrDefault(0L))
+
+    /**
+     * How long this TV has not been listening for camera alerts though it's meant to ([notListeningFor]): for its
+     * health report. Reads settings: not on the main thread.
+     */
+    fun notListeningMs(c: Context): Long? {
+        val app = c.applicationContext
+        return notListeningFor(
+            subscription = subscription(app) != null,
+            camerasHere = GoogleAuth.isConnected(app, GoogleAuth.Grant.NEST),
+            downSince = downtime.since,
+            now = android.os.SystemClock.elapsedRealtime(),
+        )
     }
 
     /**

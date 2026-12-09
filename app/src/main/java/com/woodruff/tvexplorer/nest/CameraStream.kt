@@ -118,6 +118,8 @@ class CameraStream(private val context: Context, private val camera: Camera) {
     @Volatile private var renewal: Deferred<String>? = null
     @Volatile private var job: Job? = null
     @Volatile private var onClosed: (() -> Unit)? = null
+    /** Whether closing tells Google to stop the session ([close]); not when "one at a time" moves on. */
+    @Volatile private var stopOnClose = true
 
     // The views' pictures (each with whether it wants sound) and the current connection's tracks,
     // guarded by [tracks] alone, never this object's monitor: onTrack runs on WebRTC's signaling
@@ -143,11 +145,12 @@ class CameraStream(private val context: Context, private val camera: Camera) {
                     val id = sessionId
                     sessionId = null
                     teardown()
-                    // Told to stop, so the camera stops sending (a battery camera's five minutes otherwise): unless
-                    // the minute is busy already, when the session is left to end by itself.
-                    if (id != null && Gate.stopNow()) {
+                    // Told to stop, so Google ends the session now: unless the minute is busy already, or "one at
+                    // a time" moved on ([close]), when it is left to end by itself within five minutes. A stop
+                    // that isn't sent costs nothing: none of the family's cameras runs on battery.
+                    if (sendsStop(id, stopOnClose) { Gate.stopNow() }) {
                         CommandCount.spent(context)
-                        runCatching { NestApi.stopStream(context, camera, id) }
+                        runCatching { NestApi.stopStream(context, camera, id!!) }
                     }
                     onClosed?.invoke()
                 }
@@ -300,9 +303,11 @@ class CameraStream(private val context: Context, private val camera: Camera) {
     /**
      * Stops the stream (only [CameraStreams] does, once no view shows it); [then] runs (on a
      * background thread) once the connection is fully torn down and Google told to stop (in a busy
-     * minute it isn't told, and the session ends by itself within five minutes).
+     * minute it isn't told, and the session ends by itself within five minutes). [stop] false: Google
+     * isn't told at all ("one at a time" moving on, [CameraStreams.closeIdle]).
      */
-    fun close(then: () -> Unit = {}) {
+    fun close(stop: Boolean = true, then: () -> Unit = {}) {
+        stopOnClose = stop
         onClosed = then
         val j = job
         if (j == null) then() else j.cancel()
@@ -479,11 +484,15 @@ class CameraStream(private val context: Context, private val camera: Camera) {
          */
         val limitedUntil: StateFlow<Long> get() = Gate.limitedUntil
 
-        /** What this TV knows of the household's camera commands in the last minute, its own under [me] ([GateTimes.known]). */
-        internal fun commandsKnown(me: String): Map<String, List<Long>> = Gate.known(me)
+        /**
+         * What this TV knows of the household's camera commands in the last minute, its own under [me]
+         * ([GateTimes.known]): for the linked TV [to], or in answer to a device that told [has].
+         */
+        internal fun commandsKnown(me: String, to: String? = null, has: Map<String, List<Long>> = emptyMap()): Map<String, List<Long>> =
+            Gate.known(me, to, has)
 
-        /** Another device's commands, as it or a TV between told ([GateTimes.heard]); whether that was news. */
-        internal fun commandsHeard(from: String, ages: List<Long>): Boolean = Gate.heard(from, ages)
+        /** What other devices sent, as [told] by one of them or a TV between ([GateTimes.take]; [via]: the linked TV that answered so). Whether any was news. */
+        internal fun commandsTaken(me: String, told: Map<String, List<Long>>, via: String? = null): Boolean = Gate.take(me, told, via)
 
         private const val TAG = "CameraStream"
         private const val EXTEND_EVERY_MS = 4 * 60_000L
@@ -626,8 +635,9 @@ class CameraStream(private val context: Context, private val camera: Camera) {
         /** How much longer every camera here holds off after "too many requests"; 0: none. */
         fun coolingMs(): Long = times.coolingMs(SystemClock.elapsedRealtime())
 
-        fun known(me: String): Map<String, List<Long>> = times.known(me, SystemClock.elapsedRealtime())
+        fun known(me: String, to: String?, has: Map<String, List<Long>>): Map<String, List<Long>> =
+            times.known(me, SystemClock.elapsedRealtime(), to, has)
 
-        fun heard(from: String, ages: List<Long>): Boolean = times.heard(from, ages, SystemClock.elapsedRealtime())
+        fun take(me: String, told: Map<String, List<Long>>, via: String?): Boolean = times.take(me, told, SystemClock.elapsedRealtime(), via)
     }
 }

@@ -171,6 +171,9 @@ class TransferService : Service() {
             awaitOnline()
             synchronized(lock) { if (live === me) Doorbell.start(app) }
         }
+        // The TVs linked to this one are asked what camera commands they sent, whether or not this TV sends any
+        // (CommandCount): they can't reach it by themselves.
+        scope.launch { com.woodruff.tvexplorer.nest.CommandCount.start(app) }
         scope.launch { keepChecking(app) }
     }
 
@@ -299,6 +302,9 @@ class TransferService : Service() {
         while (true) {
             // Nothing to reach without a network: wait for one (just after the TV turns on, after standby).
             awaitOnline()
+            // The camera alerts' listener, if it isn't running though this service is (it never started, or ended by
+            // itself): started again here, every few minutes at most. Until then the TV's health says so.
+            runCatching { synchronized(lock) { if (startsListener(live === me, Doorbell.runs())) Doorbell.start(app) } }
             runCatching { MailPoller.check(app) }
             runCatching { Updater.maybeAuto(app) }
             // The keys every TV shares: a TV that was off, reset or just linked gets the family's keys.
@@ -320,6 +326,8 @@ class TransferService : Service() {
         while (true) {
             val mark = watch.changes.value
             if (addressNow() != null || NetworkWatch.hasNetworkNow(this)) return
+            // Nothing starts the camera alerts' listener without a network: its time not listening starts with one.
+            Doorbell.waitsForNetwork()
             watch.awaitChange(mark, LOOK_AGAIN_WAITING_MS)
         }
     }
@@ -502,6 +510,13 @@ internal enum class StartMode {
     /** Android brought it back after closing Woodruff, but it's not to start by itself ("Start when the TV turns on" is off). */
     STAY_OFF,
 }
+
+/**
+ * Whether the service's check starts the camera alerts' listener: this instance still runs ([live]) and the listener
+ * doesn't ([listening]). It starts with the service and stops with it; one that ended by itself came back only with
+ * the service, at the next start of Woodruff.
+ */
+internal fun startsListener(live: Boolean, listening: Boolean): Boolean = live && !listening
 
 /** Whether [TransferService.startAgain] starts it: not [up], not [stoppedOnPurpose], and meant to start by itself. */
 internal fun shouldStartAgain(up: Boolean, stoppedOnPurpose: Boolean, startsByItself: Boolean): Boolean =

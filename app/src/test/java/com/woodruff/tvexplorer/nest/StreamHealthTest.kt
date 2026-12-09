@@ -195,6 +195,155 @@ class StreamHealthTest {
         assertEquals(20, gate.known("tv", 54_000).getValue("attic").size)
     }
 
+    // ---- The household's count, through the TV the others are linked to ------------------------------
+
+    /** What [hub] told a TV linked to it, what that TV answered, and whether the answer was news to the hub. */
+    private class Asked(val told: Map<String, List<Long>>, val answered: Map<String, List<Long>>, val news: Boolean)
+
+    /**
+     * The hub asks the TV [id] linked to it at [now], as CommandCount does: it tells what it knows (exchange), the TV
+     * counts that and answers (receive), and the hub counts the answer as that TV's own telling.
+     */
+    private fun ask(hub: GateTimes, id: String, tv: GateTimes, now: Long): Asked {
+        val told = hub.known("hub", now, to = id)
+        tv.take(id, told, now)
+        val answered = tv.known(id, now, has = told)
+        return Asked(told, answered, hub.take("hub", answered, now, via = id))
+    }
+
+    @Test fun twoTvsLinkedToAnIdleHubHearOfEachOtherThroughIt() {
+        val hub = GateTimes()
+        val den = GateTimes()
+        val attic = GateTimes()
+        // The den starts four tiles (100 s to 106 s). The hub and the attic send nothing.
+        for (t in listOf(100_000L, 102_000, 104_000, 106_000)) assertEquals(0L, den.turn(t))
+        // With nothing of its own to tell, the hub asks anyway: it used to ask only while it knew of a command.
+        assertTrue(asksLinked(2))
+        assertFalse(asksLinked(0))
+        val first = ask(hub, "den", den, 110_000)
+        assertEquals(emptyMap<String, List<Long>>(), first.told)
+        assertEquals(mapOf("den" to listOf(10_000L, 8_000, 6_000, 4_000)), first.answered)
+        assertTrue(first.news)
+        // News to the hub: the attic is told a moment later, and has nothing to add.
+        val second = ask(hub, "attic", attic, 110_400)
+        assertEquals(mapOf("den" to listOf(10_400L, 8_400, 6_400, 4_400)), second.told)
+        assertEquals(emptyMap<String, List<Long>>(), second.answered)
+        assertFalse(second.news)
+        // So the attic's own four fill the minute with the den's, and its fifth waits for the den's oldest to be a
+        // minute old. It went straight out, into Google's "too many requests".
+        for (t in listOf(110_400L, 112_400, 114_400, 116_400)) assertEquals(0L, attic.turn(t))
+        assertEquals(41_600L, attic.turn(118_400))
+        // And the den hears of the attic's at the hub's next asking, with nothing of its own sent back to it.
+        val third = ask(hub, "attic", attic, 120_000)
+        assertTrue(third.news)
+        assertEquals(setOf("attic"), third.answered.keys)
+        val fourth = ask(hub, "den", den, 120_400)
+        assertEquals(setOf("attic"), fourth.told.keys)
+        assertEquals(39_600L, den.turn(120_400))
+    }
+
+    @Test fun aTvIsntToldItsOwnCommandsNorWhatItSaidItself() {
+        val hub = GateTimes()
+        val den = GateTimes()
+        val attic = GateTimes()
+        hub.spent(100_000)
+        den.spent(101_000)
+        // The family's Mac reached the den, not the hub.
+        assertTrue(den.heard("mac", listOf(500L), 101_500))
+        val first = ask(hub, "den", den, 102_000)
+        // The hub's own, and nothing else. The den answers its own and the Mac's, and not the hub's back.
+        assertEquals(mapOf("hub" to listOf(2_000L)), first.told)
+        assertEquals(mapOf("den" to listOf(1_000L), "mac" to listOf(1_000L)), first.answered)
+        assertTrue(first.news)
+        // The attic hears all three; the den, asked again, still only the hub's: not its own, nor the Mac's it told.
+        assertEquals(mapOf("hub" to listOf(2_400L), "den" to listOf(1_400L), "mac" to listOf(1_400L)), ask(hub, "attic", attic, 102_400).told)
+        assertEquals(mapOf("hub" to listOf(2_400L)), ask(hub, "den", den, 102_400).told)
+        // Had the Mac told the hub too, since then, the den hears the newer telling from the hub: it's news to it.
+        assertTrue(hub.heard("mac", listOf(100L, 2_500L), 103_000))
+        assertEquals(setOf("hub", "mac"), ask(hub, "den", den, 103_000).told.keys)
+        assertEquals(2, den.known("den", 103_000).getValue("mac").size)
+    }
+
+    @Test fun nothingGoesRoundInCircles() {
+        val hub = GateTimes()
+        val den = GateTimes()
+        val attic = GateTimes()
+        den.spent(100_000)
+        attic.spent(100_500)
+        hub.spent(101_000)
+        assertTrue(ask(hub, "den", den, 102_000).news)
+        assertTrue(ask(hub, "attic", attic, 102_000).news)
+        // Everyone knows everything after one more asking; from then on nothing is news, however often it's asked,
+        // and no count grows: one command each, three in the house.
+        ask(hub, "den", den, 102_400)
+        var t = 102_800L
+        repeat(40) {
+            assertFalse(ask(hub, "den", den, t).news)
+            assertFalse(ask(hub, "attic", attic, t).news)
+            t += 400
+        }
+        for ((id, gate) in listOf("hub" to hub, "den" to den, "attic" to attic)) {
+            val known = gate.known(id, t)
+            assertEquals(setOf("hub", "den", "attic"), known.keys)
+            assertTrue(known.values.all { it.size == 1 })
+        }
+        // Two TVs that each linked the other ask each other, and settle the same way.
+        val a = GateTimes()
+        val b = GateTimes()
+        a.spent(200_000)
+        b.spent(200_500)
+        fun round(now: Long): Boolean {
+            val toB = a.known("a", now, to = "b")
+            b.take("b", toB, now)
+            val first = a.take("a", b.known("b", now, has = toB), now, via = "b")
+            val toA = b.known("b", now, to = "a")
+            a.take("a", toA, now)
+            return b.take("b", a.known("a", now, has = toA), now, via = "a") || first
+        }
+        assertTrue(round(201_000))
+        repeat(20) { assertFalse(round(201_400 + 400L * it)) }
+        assertEquals(mapOf("a" to listOf(10_000L), "b" to listOf(9_500L)), a.known("a", 210_000))
+        // A minute on, all of it is forgotten by itself, and an asking carries nothing.
+        val late = ask(hub, "den", den, 170_000)
+        assertEquals(emptyMap<String, List<Long>>(), late.told)
+        assertEquals(emptyMap<String, List<Long>>(), late.answered)
+    }
+
+    // ---- "One at a time" moving on ----------------------------------------------------------------
+
+    @Test fun oneAtATimeMovingOnSendsNoStopAndCountsNone() {
+        val gate = GateTimes()
+        var roomAsked = 0
+        val room = { roomAsked++; gate.stopNow(10_000) }
+        // Any other closing stream is told to stop in a quiet minute, and the stop is counted.
+        assertTrue(sendsStop("session", asked = true, room = room))
+        assertEquals(1, roomAsked)
+        assertEquals(mapOf("tv" to listOf(0L)), gate.known("tv", 10_000))
+        // "One at a time" moving on: Google isn't told, and the minute isn't even asked (asking counts the stop).
+        assertFalse(sendsStop("session", asked = false, room = room))
+        assertEquals(1, roomAsked)
+        assertEquals(1, gate.known("tv", 10_000).getValue("tv").size)
+        // A stream Google never answered has no session to stop.
+        assertFalse(sendsStop(null, asked = true, room = room))
+        assertEquals(1, roomAsked)
+        // And a busy minute holds a stop back, as it did.
+        val busy = GateTimes()
+        repeat(STOP_ROOM) { busy.spent(10_000) }
+        assertFalse(sendsStop("session", asked = true) { busy.stopNow(10_000) })
+    }
+
+    @Test fun movingOnIsFromOneCameraToAnother() {
+        assertTrue(movedOn("Front door", "Backyard"))
+        // The tiles going live, or Home left: what closes then is any other closing stream.
+        assertFalse(movedOn(null, "Front door"))
+        assertFalse(movedOn("Front door", null))
+        assertFalse(movedOn(null, null))
+        // One camera only: nothing moved.
+        assertFalse(movedOn("Front door", "Front door"))
+        // Each move is one command where it was two: half of four live tiles' renewals, one every four minutes each.
+        assertEquals(120_000L, ROTATE_EVERY_MS)
+    }
+
     @Test fun startsGoTwoSecondsApart() {
         val gate = GateTimes()
         assertEquals(0L, gate.turn(10_000))

@@ -13,11 +13,52 @@ class DoorbellRulesTest {
 
     // ---- One ring per visit -----------------------------------------------------------------------
 
-    @Test fun aBatteryDoorbellsFollowUpDoesntRingAgain() {
+    @Test fun aDoorbellsFollowUpDoesntRingAgain() {
         val visits = Visits()
         // The press, then ~45 s later the same press again with its clip, in the same visit.
         assertTrue(visits.admit(door, "visit-1", "doorbell"))
         assertFalse(visits.admit(door, "visit-1", "doorbell"))
+    }
+
+    @Test fun aTvCountsAsNotListeningOnlyWhereItsMeantToListen() {
+        // Cameras signed in, the family's alerts set up, and its listener down since 1:00: three minutes at 4:00.
+        assertEquals(180_000L, notListeningFor(subscription = true, camerasHere = true, downSince = 60_000, now = 240_000))
+        assertEquals(0L, notListeningFor(subscription = true, camerasHere = true, downSince = 240_000, now = 240_000))
+        // It listens: nothing to say.
+        assertNull(notListeningFor(subscription = true, camerasHere = true, downSince = null, now = 240_000))
+        // Alerts aren't set up there, or its cameras aren't signed in (it hears them through the TV linked to it):
+        // it isn't meant to listen, however long its listener has been down.
+        assertNull(notListeningFor(subscription = false, camerasHere = true, downSince = 60_000, now = 240_000))
+        assertNull(notListeningFor(subscription = true, camerasHere = false, downSince = 60_000, now = 240_000))
+        assertNull(notListeningFor(subscription = false, camerasHere = false, downSince = 0, now = 240_000))
+        // And Settings still says "Not listening" for it, as information, as before.
+        val row = doorbellAlerts(subscription = true, camerasHere = true, relaysOut = false, relayFrom = null, listening = DoorbellListening.Stopped)
+        assertEquals("Not listening", row.value)
+        assertFalse(row.attention)
+    }
+
+    @Test fun theTimeNotListeningIsWithoutABreakAndStartsOnceThereIsANetwork() {
+        fun ms(d: ListenerDown, now: Long) = notListeningFor(subscription = true, camerasHere = true, downSince = d.since, now = now)
+        // Woodruff started at 0:05 and nothing has started the listener yet: down since then.
+        val d = ListenerDown(since = 5_000)
+        assertEquals(25_000L, ms(d, 30_000))
+        // No network for ten minutes after a power cut (the phone connection looks every 30 s): the time starts
+        // over each look, so the TV never reads as two minutes down while nothing could have started it.
+        for (t in 30_000L..630_000L step 30_000) { d.waits(t); assertEquals(0L, ms(d, t)) }
+        assertEquals(29_000L, ms(d, 659_000))
+        // The network is back and the listener starts: listening, however long it took.
+        d.started()
+        assertNull(ms(d, 660_000))
+        // Waiting for a network again later doesn't make a running listener down.
+        d.waits(700_000)
+        assertNull(ms(d, 700_000))
+        // It ends by itself at 15:00. Said again (stopped with the phone connection after), it's still since 15:00.
+        d.down(900_000)
+        d.down(960_000)
+        assertEquals(125_000L, ms(d, 1_025_000))
+        // Started again by the phone connection's next check: listening.
+        d.started()
+        assertNull(ms(d, 1_030_000))
     }
 
     @Test fun aPersonSeenBeforeThePressStillShowsAndThePressStillRings() {

@@ -39,7 +39,7 @@ class DoorbellEventsTest {
         assertEquals(listOf(CameraEvent(door, "doorbell", "CjY5Y3VKaTZwR3o4Y19YbTVfMF", 1_793_043_725_000L, event = "n:1")), events)
     }
 
-    @Test fun theBatteryDoorbellsFollowUpIsTheSameVisitAndRingsOnce() {
+    @Test fun theDoorbellsFollowUpIsTheSameVisitAndRingsOnce() {
         val first = cameraEvents(message("2026-10-26T19:42:01Z", chime)).single()
         // 44 s later: the press again, with its clip preview, same visit (past the 30 s pause).
         val second = cameraEvents(message("2026-10-26T19:42:45Z", "$chime,$clip"))

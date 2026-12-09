@@ -219,7 +219,9 @@ each TV screen and phone-app tab, light and dark (`gallery` job in the build wor
   update that didn't install and why), whether Woodruff may install updates and pop up over other apps, the last
   crash, why Android last closed Woodruff (Android 11 and newer), free space, and which keys are saved (never their
   values). Anything that needs attention is amber and says how to fix it; a TV that may not pop up over other apps is
-  one (a camera alert or the doorbell would show only while Woodruff is on screen). *Check for updates*, *Link again* and
+  one (a camera alert or the doorbell would show only while Woodruff is on screen), and so is a TV with the cameras
+  signed in that hasn't been listening for camera alerts for two minutes (*This TV isn't listening for camera alerts*;
+  not in the first two minutes after Woodruff starts, and not while it waits for a network). *Check for updates*, *Link again* and
   *Unlink this TV* are at the bottom of a TV's report. On the phone it's Settings → TVs → tap a TV: a still frame of
   its screen (tap it for the live picture), the controls for what it plays, *All Good* or what needs attention, and the
   same report, with *Check for Updates* and *Copy Health Report* (text, with no addresses).
@@ -283,8 +285,8 @@ each TV screen and phone-app tab, light and dark (`gallery` job in the build wor
   Offline, it searches the saved library. If Google Drive isn't set up, its sign-in has ended or the Google keys are
   refused, Search says so and offers the one button that fixes it.
 - **Cameras on Home** (Settings → Appearance): *All live*, *One at a time (lighter)* (one tile streams and
-  moves on every two minutes, the tile you're on always plays; every minute, the stop and the start
-  at each move cost twice the commands four live tiles do) or *Off*. Tiles that aren't streaming show the last
+  moves on every two minutes, the tile you're on always plays; each move is one start, and the stream it leaves
+  isn't told to stop, so it costs half the commands four live tiles do) or *Off*. Tiles that aren't streaming show the last
   frame seen from that camera. TVs Android marks as low-memory (usually 1 GB) use one at a time automatically.
   Each camera has one live stream shared by Home, the grid, full screen and the doorbell, so moving between them (or a
   ring) shows the picture at once; a stream no screen shows closes after about 10 s, and at once when Woodruff leaves
@@ -301,11 +303,13 @@ each TV screen and phone-app tab, light and dark (`gallery` job in the build wor
   says in words. Google counts every start, renewal and stop against one limit by the minute, so a TV counts its
   own: once eight went out in a minute a tile's start waits for room (the doorbell's camera never does), and a
   closing stream is told to stop only while fewer than four went out (otherwise its session ends by itself within
-  five minutes). Linked TVs count together, since Google's limit is the household's: a TV with linked TVs tells them
-  what it sent in the last minute and hears theirs back (`POST /api/camera-commands`, as ages, since clocks differ),
-  0.4 s after a command and every 20 s while any is that recent, and the family's Mac tells every TV its own. Two
-  linked TVs that are both busy while the TV that linked them sends nothing don't hear of each other, and the phones'
-  commands aren't counted. A stream is renewed a minute before Google would end it, and a renewal Google can't take just then
+  five minutes; a stop that isn't sent costs nothing, as none of the family's cameras runs on battery), and never when
+  *One at a time* moves on. Linked TVs count together, since Google's limit is the household's: a TV with linked TVs
+  asks each of them every 20 s, and 0.4 s after a command or after hearing of one, telling what it knows of the last
+  minute and hearing theirs back (`POST /api/camera-commands`, as ages, since clocks differ), and the family's Mac
+  tells every TV its own. It asks whether or not it sent anything itself, and passes what one TV answers on to the
+  others (never a TV's own commands back to it), so two TVs linked to the same TV hear of each other within about
+  20 s. The phones' commands aren't counted. A stream is renewed a minute before Google would end it, and a renewal Google can't take just then
   is asked again twice, 20 s apart, before the picture is dropped. In full screen and in the doorbell's camera,
   Left / Right start a camera's stream once they've rested on it for 0.4 s, not for every camera passed. WebRTC is
   loaded only once cameras are about to play: Home's live tiles, the Command center or a doorbell ring.
@@ -324,7 +328,7 @@ each TV screen and phone-app tab, light and dark (`gallery` job in the build wor
   the camera live with sound (Left/Right for the others), and Back returns to the film; with no key pressed for 10
   minutes the camera closes by itself, back to the film paused. Over other apps it's a card for 25 s. While a ring's
   card is up (in Woodruff, over other apps or over a film) nothing but another ring takes its place: a person seen,
-  mail or a message meanwhile is kept in Notifications. One visitor rings once: a battery doorbell's follow-up
+  mail or a message meanwhile is kept in Notifications. One visitor rings once: a doorbell's follow-up
   message about the same visit doesn't ring again, even after Woodruff restarted, and two doorbells ringing at once
   open one camera view (the second switches it), so one press of Back closes it. Each TV asks Google again as soon
   as a check comes back empty, so a ring shows within seconds, and every 15 s at most while Google can't be reached.
@@ -356,7 +360,8 @@ each TV screen and phone-app tab, light and dark (`gallery` job in the build wor
   cameras connected hear the doorbell through the TV linked to them, while that TV is on. If Google won't let a TV
   make its own subscription (the project doesn't allow it), the TV the subscription was entered on listens on the
   family's one and passes rings on. Settings → Advanced → *Doorbell alerts* says how this TV hears it: *Watching*,
-  *Through Living Room*, *Off*, *Not listening* (Woodruff not running yet, or waiting for the network), what Google
+  *Through Living Room*, *Off*, *Not listening* (Woodruff not running yet, or waiting for the network; when it lasts
+  two minutes with a network, TV health says so, and Woodruff starts listening again by itself in a few minutes), what Google
   refused, or *Google's old topic* (the family's subscription is still on one of Google's own topics, which Google
   stopped sending camera events to on 30 November 2026: make a topic in your Google Cloud project and set it in the
   Device Access console). A TV that passes alerts to no other TV stops asking Google while it's in standby.

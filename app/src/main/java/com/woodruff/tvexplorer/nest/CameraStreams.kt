@@ -16,7 +16,8 @@ import org.webrtc.VideoSink
  * (which allows only a few camera requests a minute) sees far fewer.
  *
  * A stream no view shows stays up [LINGER_MS] in case the next screen shows it, then closes. It
- * closes at once when Woodruff leaves the screen (a film, another app, the screensaver); under the
+ * closes at once when Woodruff leaves the screen (a film, another app, the screensaver), and when
+ * "one at a time" moves on, which closes it without telling Google to stop ([closeIdle]); under the
  * doorbell's own view over one of Woodruff's screens it stays ([RING_HOLD_MS]), so the ring and Back
  * cost Google no commands at all: every tile was stopped as the view opened and started again after.
  * Main thread only. Every WebRTC call stays in [CameraStream]; this only decides when a stream starts and stops.
@@ -89,10 +90,16 @@ object CameraStreams {
         hold.stream.attach(hold.sink, audio)
     }
 
-    /** Closes every stream no view shows right now ("one at a time" moving on, Woodruff leaving the screen). */
-    fun closeIdle() {
+    /**
+     * Closes every stream no view shows right now ("one at a time" moving on, Woodruff leaving the screen).
+     * [stop] false ("one at a time" moving on): Google isn't told to stop them, and each session ends by itself
+     * ([sendsStop]); every two minutes, that stop was half of what the mode cost.
+     */
+    fun closeIdle(stop: Boolean = true) {
         // Not the streams kept under the doorbell's view (the screen under it stopping is what asks).
-        if (ringViewsOverScreen == 0) pool.closeIdle()
+        if (ringViewsOverScreen != 0) return
+        if (stop) pool.closeIdle()
+        else pool.closeIdle { s -> runCatching { s.close(stop = false) }.onFailure { Log.w("CameraStreams", "close", it) } }
     }
 
     /**
@@ -164,18 +171,18 @@ internal class StreamPool<S : Any>(
         else e.cancelClose = later(lingerMs) { if (entries[key] === e && e.users == 0) shut(key, e) }
     }
 
-    /** Closes every stream nobody uses right now. */
-    fun closeIdle() {
-        entries.filterValues { it.users == 0 }.forEach { (key, e) -> shut(key, e) }
+    /** Closes every stream nobody uses right now; [how]: in place of the usual close. */
+    fun closeIdle(how: (S) -> Unit = close) {
+        entries.filterValues { it.users == 0 }.forEach { (key, e) -> shut(key, e, how) }
     }
 
     /** The streams running now, by key. */
     fun running(): Set<String> = entries.keys.toSet()
 
-    private fun shut(key: String, e: Entry<S>) {
+    private fun shut(key: String, e: Entry<S>, how: (S) -> Unit = close) {
         e.cancelClose?.invoke()
         e.cancelClose = null
         if (entries[key] === e) entries.remove(key)
-        close(e.stream)
+        how(e.stream)
     }
 }
