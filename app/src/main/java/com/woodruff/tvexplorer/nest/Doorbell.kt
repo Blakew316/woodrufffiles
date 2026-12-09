@@ -975,53 +975,37 @@ object Doorbell {
         // Shown first, then acknowledged: acknowledged first, an alert waited on that round trip to Google,
         // and one Woodruff closed before showing was never sent again. One message going wrong doesn't keep
         // the rest from showing; one Google sends again after all (its acknowledgement lost, or Woodruff
-        // stopped before acknowledging it) is known by its id and not shown twice ([handle]). From here
+        // stopped before acknowledging it) is known by its id and not shown twice ([showPulled]). From here
         // they're this TV's to announce, even if listening was restarted meanwhile (a long pull still waiting
         // when the phone saved the Cameras page, say).
         withContext(NonCancellable) {
-            eachMessage(
+            showPulled(
                 messages,
-                show = {
-                    // When this TV began listening, on Google's clock: its answer's time, or this message's publishTime if later
-                    // (without the answer's time, none: the TV's clock stands in, as publishTime alone can't tell a backlog).
-                    val published = eventTime(it.optString("publishTime")) ?: 0L
-                    val byGoogle = googleNow(google, published)
-                    handle(app, it, sinceByGoogle(byGoogle, listened, tvNow), byGoogle)
+                google = google,
+                listenedMs = listened,
+                tvNow = tvNow,
+                firstHandling = { seenHere(app).add(it, System.currentTimeMillis()) },
+                wanted = { kind ->
+                    when (kind) {
+                        "person" -> personAlerts(app)
+                        "motion" -> motionAlerts(app)
+                        else -> true
+                    }
                 },
+                show = { event, late ->
+                    ring(
+                        app, event.camera, labelFor(event.camera).orEmpty(), relay = true, kind = event.kind, session = event.session,
+                        event = event.event, at = event.at, late = late,
+                    )
+                },
+                // Written at once (commit, on this background thread; apply writes a moment later), before it's
+                // acknowledged: a Woodruff stopped in between doesn't show it again when Google sends it again.
+                kept = { prefs(app).edit().putString(K_SEEN, seen.saved()).commit() },
                 acknowledge = { PubSub.acknowledge(token, target.name, it) },
                 failed = { Log.w("Doorbell", it) },
             )
         }
         return Next.Now
-    }
-
-    /**
-     * One message from Google: the one alert it shows ([messageAlert]), if it's news ([since]: when this TV
-     * began listening, on Google's clock). One Google delivered long after it happened ([google]: its time for this
-     * pull; [isLate]) is only kept. Its id is kept on disk once it's handled.
-     */
-    private suspend fun handle(app: Context, message: JSONObject, since: Long, google: Long) {
-        val id = message.optString("messageId")
-        if (!seenHere(app).add(id, System.currentTimeMillis())) return
-        try {
-            val json = runCatching { String(Base64.decode(message.optString("data"), Base64.DEFAULT)) }.getOrNull() ?: return
-            val event = messageAlert(cameraEvents(json)) { kind ->
-                when (kind) {
-                    "person" -> personAlerts(app)
-                    "motion" -> motionAlerts(app)
-                    else -> true
-                }
-            } ?: return
-            if (isStale(event.at, since)) return
-            ring(
-                app, event.camera, labelFor(event.camera).orEmpty(), relay = true, kind = event.kind, session = event.session,
-                event = event.event, at = event.at, late = isLate(event.at, google),
-            )
-        } finally {
-            // Written at once (commit, on this background thread; apply writes a moment later), before it's
-            // acknowledged: a Woodruff stopped in between doesn't show it again when Google sends it again.
-            if (id.isNotBlank()) prefs(app).edit().putString(K_SEEN, seen.saved()).commit()
-        }
     }
 
     /** [seen], as this TV kept it: read from its settings the first time. */
@@ -1044,3 +1028,50 @@ object Doorbell {
         return Nest.label(camera) ?: if (Nest.listOnce(2_000)) Nest.label(camera) else null
     }
 }
+
+/**
+ * One pull's [messages], from each one's reading to the acknowledgement ([Doorbell]'s pull hands them over; apart
+ * from it, so that the order is tested). Each message shows the one alert it holds ([messageAlert], of the kinds
+ * [wanted]) through [show], unless Google sent it before ([firstHandling], by its id: false for one handled already,
+ * which notes a new one) or it's a backlog ([isStale]: it happened over 90 s before this TV began listening, which
+ * [sinceByGoogle] tells from Google's time for this pull ([google], with the message's publishTime: [googleNow]), how
+ * long the TV had listened by then ([listenedMs]) and the TV's own clock ([tvNow])). [show] is told whether Google
+ * delivered it too late to announce ([isLate]). A message handled for the first time has that written down ([kept]),
+ * shown or not, before anything is acknowledged; and all are acknowledged together once every one was shown
+ * ([eachMessage]), the backlog and those seen before among them.
+ *
+ * It reads and keeps nothing itself: which messages were seen, the family's choices and the clocks are the caller's.
+ */
+internal suspend fun showPulled(
+    messages: JSONArray,
+    google: Long,
+    listenedMs: Long,
+    tvNow: Long,
+    firstHandling: (id: String) -> Boolean,
+    wanted: (kind: String) -> Boolean,
+    show: suspend (event: CameraEvent, late: Boolean) -> Unit,
+    kept: () -> Unit,
+    acknowledge: (JSONArray) -> Unit,
+    failed: (String) -> Unit = {},
+) = eachMessage(
+    messages,
+    show = { message ->
+        // When this TV began listening, on Google's clock: its answer's time, or this message's publishTime if later
+        // (without the answer's time, none: the TV's clock stands in, as publishTime alone can't tell a backlog).
+        val published = eventTime(message.optString("publishTime")) ?: 0L
+        val byGoogle = googleNow(google, published)
+        val since = sinceByGoogle(byGoogle, listenedMs, tvNow)
+        val id = message.optString("messageId")
+        if (firstHandling(id)) {
+            try {
+                val json = runCatching { String(Base64.decode(message.optString("data"), Base64.DEFAULT)) }.getOrNull()
+                val event = json?.let { messageAlert(cameraEvents(it), wanted) }
+                if (event != null && !isStale(event.at, since)) show(event, isLate(event.at, byGoogle))
+            } finally {
+                if (id.isNotBlank()) kept()
+            }
+        }
+    },
+    acknowledge = acknowledge,
+    failed = failed,
+)

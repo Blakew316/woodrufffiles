@@ -95,8 +95,10 @@ class AlertPicturesTest {
 
     /**
      * The family's Mac's message as it posts it (TVCameraPicture.send in blakew316/woodrufffamily), from the one
-     * fixture both TVs read: this file is the master, the LG's webos/tools/tests/fixtures holds a copy
-     * (nest-rules.js). Both shapes: an alert's, and a vehicle's, whose event and visit are sent as empty text.
+     * fixture the TVs and the Mac read: this file is the master, the LG's webos/tools/tests/fixtures holds a copy
+     * (nest-rules.js), and so does the Mac's Packages/AlertRules/Tests/AlertRulesTests/Fixtures/ in
+     * blakew316/woodrufffamily (TVPictureMessageTests). Both shapes: an alert's, and a vehicle's, whose event and
+     * visit are sent as empty text.
      */
     @Test fun theMacsMessageIsReadAsTheLgReadsIt() {
         val sent = JSONObject(javaClass.getResourceAsStream("/mac-camera-picture.json")!!.bufferedReader().readText())

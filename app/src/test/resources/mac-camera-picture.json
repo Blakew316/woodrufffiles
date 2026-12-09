@@ -1,5 +1,5 @@
 {
-  "_": "What the family's Mac posts to POST /api/camera-picture (TVCameraPicture.send, CameraShare.swift in blakew316/woodrufffamily). The master copy is woodrufffiles/app/src/test/resources/mac-camera-picture.json; the LG's (webos/tools/tests/fixtures/) is a copy of it. Change them together, and with the Mac.",
+  "_": "What the family's Mac posts to POST /api/camera-picture (TVPictureMessage in Packages/AlertRules, which TVCameraPicture.send in CameraShare.swift calls, in blakew316/woodrufffamily). The master copy is woodrufffiles/app/src/test/resources/mac-camera-picture.json; the LG's (webos/tools/tests/fixtures/) and the Mac's (Packages/AlertRules/Tests/AlertRulesTests/Fixtures/) are copies of it. Change the three together, and with the Mac.",
   "alert": {
     "camera": "enterprises/p/devices/front-door",
     "name": "Front Door",
