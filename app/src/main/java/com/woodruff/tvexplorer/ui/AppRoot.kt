@@ -140,10 +140,15 @@ fun AppRoot(vm: MainViewModel) {
     // The screen on show (not one gliding out under it): where the focus goes into the content, as it
     // went into the content before (its first item, unless the screen puts it somewhere itself).
     val screenFocus = remember { FocusRequester() }
+    // The Command Center's chosen pill (Mail's on Mail): its first item is Cameras, where OK switches pages.
+    val hubPill = remember { FocusRequester() }
     val switchScope = rememberCoroutineScope()
     val enterScreen: () -> Unit = {
+        // In the Command Center, its chosen pill (not there with a camera full screen). The screen as it
+        // is now, not as it was when this was last drawn.
+        val onPill = vm.screen.value in COMMAND_SCREENS && hubPill.tryFocus()
         // The screen on show; if it can't take it yet (still coming in), anywhere in the content.
-        if (!screenFocus.tryFocus()) contentFocus.tryFocus()
+        if (!onPill && !screenFocus.tryFocus()) contentFocus.tryFocus()
     }
     var railFocused by remember { mutableStateOf(false) }
     var contentFocused by remember { mutableStateOf(false) }
@@ -223,7 +228,7 @@ fun AppRoot(vm: MainViewModel) {
                         Screen.BROWSER -> BrowserScreen(vm)
                         Screen.DRIVE -> DriveScreen(vm, drive)
                         // The Command center's pages switch inside it (its pills), with the live one.
-                        Screen.MAIL, Screen.NOTIFICATIONS, Screen.NOTES, Screen.CAMERAS -> CommandHub(screen, vm)
+                        Screen.MAIL, Screen.NOTIFICATIONS, Screen.NOTES, Screen.CAMERAS -> CommandHub(screen, vm, hubPill)
                         Screen.APPS -> AppsScreen(vm)
                         Screen.TRANSFER -> TransferScreen(vm)
                         Screen.SETTINGS -> SettingsScreen(vm)
@@ -311,7 +316,10 @@ fun AppRoot(vm: MainViewModel) {
     // Title pages, over whichever screen asked for one (Home, Streaming).
     com.woodruff.tvexplorer.ui.screens.TitleHost(vm, drive)
     // Search, over whatever's on screen (the side menu's Search, the remote's button, Streaming's field).
-    com.woodruff.tvexplorer.ui.screens.SearchHost(vm, drive)
+    // Closed for something it opened in a screen (a folder, the sign-in), the focus goes into that screen
+    // as when it's chosen in the menu: opened from the menu, it was still on Search there, the menu open
+    // over what was asked for (the screen on show already, as often as not, so nothing else moved it).
+    com.woodruff.tvexplorer.ui.screens.SearchHost(vm, drive) { enterContent++ }
     com.woodruff.tvexplorer.ui.screens.UpdatePrompt(vm)
     // Doorbell: a ring while Woodruff is on screen opens that camera full screen (no card over it).
     // On the Command Center's cameras it shows in place (Back: the grid), when it can ([ringsInPlace]);
@@ -365,10 +373,13 @@ fun AppRoot(vm: MainViewModel) {
     }
     // A screen changed from inside the content (Back to Home, a dashboard shortcut): the focused
     // item went away with the old screen, so put focus in the new one unless it took it itself.
+    // The same with the focus on the side menu, the screen changed from somewhere else (Search's
+    // button to sign in, opened from the menu; the phone's Home key): into it, the menu closing, as
+    // when it's chosen in the menu. Left on the menu, the menu lay over the screen just asked for.
     LaunchedEffect(screen) {
         withFrameNanos {}
         withFrameNanos {}
-        if (!railFocused && !contentFocused) enterScreen()
+        if (!contentFocused) enterScreen()
     }
     // The smoothness meter's name for what's on screen: Movies and TV Shows apart, and set again on
     // coming back from the player (which counts its frames as "Player"). This window's own frames only:
@@ -480,7 +491,7 @@ private val COMMAND_SCREENS = setOf(Screen.CAMERAS, Screen.MAIL, Screen.NOTIFICA
  * while a camera is full screen.
  */
 @Composable
-private fun CommandHub(screen: Screen, vm: MainViewModel) {
+private fun CommandHub(screen: Screen, vm: MainViewModel, pill: FocusRequester) {
     val tabs = listOf(Screen.CAMERAS to "Cameras", Screen.MAIL to "Mail", Screen.NOTIFICATIONS to "Notifications", Screen.NOTES to "Notes")
     val chosen = tabs.indexOfFirst { it.first == screen }.coerceAtLeast(0)
     val tabsFocus = remember { FocusRequester() }
@@ -493,6 +504,7 @@ private fun CommandHub(screen: Screen, vm: MainViewModel) {
                     tabs.map { it.second }, selected = chosen,
                     onSelect = { i -> vm.show(tabs[i].first) },
                     modifier = Modifier.weight(1f).focusRequester(tabsFocus),
+                    selectedFocus = pill,
                 )
                 HubClock()
             }
@@ -564,8 +576,12 @@ private fun OperationProgress(vm: MainViewModel) {
     operation?.let { ProgressDialog(it.title, it.progress, vm::cancelOperation) }
 }
 
+/**
+ * Drive's messages ("Saved to…", "Open Woodruff on another TV first"), in the same pill. Search's page and a
+ * title's page draw it too: full-screen windows over this one, where what their menus said showed unseen.
+ */
 @Composable
-private fun DriveMessage(drive: DriveViewModel, modifier: Modifier) {
+internal fun DriveMessage(drive: DriveViewModel, modifier: Modifier) {
     val message by remember(drive) { drive.state.map { it.message }.distinctUntilChanged() }.collectAsStateWithLifecycle(null)
     MessageBanner(message, drive::dismissMessage, modifier)
 }

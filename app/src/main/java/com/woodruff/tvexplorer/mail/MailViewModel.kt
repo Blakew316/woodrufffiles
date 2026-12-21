@@ -92,6 +92,31 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         val s = _state.value
         val account = s.account
         // Back to an inbox listed before: sign in now, so the first message opens without waiting for that.
-        if (on && account != null && !s.loading && s.error == null) viewModelScope.launch { MailClient.warmUp(account) }
+        if (on && account != null && !s.loading && s.error == null) {
+            viewModelScope.launch { MailClient.warmUp(account) }
+            // And list it again behind the list on show, which stays until this one is here: mail that came
+            // since (a "New mail" notice told of it) is in it. Refresh or another account calls it off.
+            listJob?.cancel()
+            listJob = viewModelScope.launch {
+                val fresh = try {
+                    MailClient.inbox(account)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    return@launch // the list on show stays as it is
+                }
+                // Never over another account's inbox, or one that's loading.
+                _state.update { now -> if (now.selected != account.id || now.loading) now else now.copy(messages = relisted(now.messages, fresh)) }
+            }
+        }
     }
+}
+
+/**
+ * An inbox listed again ([fresh]) to go in place of the list on show ([shown]): a message opened here stays read.
+ * (The TV only reads the inbox, so the server still has it unread.)
+ */
+internal fun relisted(shown: List<MailSummary>, fresh: List<MailSummary>): List<MailSummary> {
+    val read = shown.filter { it.seen }.mapTo(HashSet()) { it.uid }
+    return fresh.map { if (!it.seen && it.uid in read) it.copy(seen = true) else it }
 }

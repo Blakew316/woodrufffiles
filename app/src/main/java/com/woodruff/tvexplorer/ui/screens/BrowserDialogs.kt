@@ -46,8 +46,9 @@ sealed interface BrowserDialog {
     data object InstallPermission : BrowserDialog
 }
 
+/** [shown]: the files on screen, in their order there (Family Memories sorts by date and hides what a filter or search leaves out). */
 @Composable
-fun BrowserDialogs(dialog: BrowserDialog, vm: MainViewModel, onDismiss: () -> Unit, show: (BrowserDialog) -> Unit) {
+fun BrowserDialogs(dialog: BrowserDialog, vm: MainViewModel, shown: List<FileItem>, onDismiss: () -> Unit, show: (BrowserDialog) -> Unit) {
     val context = LocalContext.current
     fun report(r: OpenResult) = when (r) {
         is OpenResult.Failed -> vm.say(r.message)
@@ -65,7 +66,8 @@ fun BrowserDialogs(dialog: BrowserDialog, vm: MainViewModel, onDismiss: () -> Un
                     when (item.kind) {
                         FileKind.APK -> add(MenuAction("Install", Sym.InstallMobile) { report(Opener.installApk(context, item.file)) })
                         FileKind.ARCHIVE -> if (FileTypes.extension(item.name) == "zip") add(MenuAction("Extract here", Sym.Unarchive) { vm.extract(item.file) })
-                        FileKind.VIDEO, FileKind.AUDIO -> add(MenuAction("Play", Sym.PlayArrow) { report(Opener.open(context, item, vm.browser.value.items)) })
+                        // What plays next is what's shown next, as when the same file is opened with OK.
+                        FileKind.VIDEO, FileKind.AUDIO -> add(MenuAction("Play", Sym.PlayArrow) { report(Opener.open(context, item, shown)) })
                         FileKind.IMAGE -> add(MenuAction("Set as app background", Sym.Wallpaper) {
                             Appearance.setBackground(context, item.file.absolutePath); vm.say("Background set")
                         })

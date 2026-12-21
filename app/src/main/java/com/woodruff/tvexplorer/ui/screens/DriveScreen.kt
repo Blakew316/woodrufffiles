@@ -131,9 +131,10 @@ fun DriveScreen(vm: MainViewModel, drive: DriveViewModel) {
     val state by drive.screen.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var menuFor by remember { mutableStateOf<DriveFile?>(null) }
-    // Back goes up a folder; at a library's top it brings up the sidebar, as on Apple TV.
+    // Back goes up a folder; at a library's top it brings up the sidebar, as on Apple TV. On the sign-in page
+    // too: the folder it took over is kept for after signing in, not gone up through unseen.
     val openSidebar = com.woodruff.tvexplorer.ui.LocalOpenSidebar.current
-    BackHandler { if (!drive.back()) openSidebar() }
+    BackHandler { if (!state.connected || !drive.back()) openSidebar() }
 
     // Load files, or start the phone sign-in server; stop that server when leaving the screen.
     DisposableEffect(Unit) {
@@ -211,9 +212,13 @@ fun DriveScreen(vm: MainViewModel, drive: DriveViewModel) {
     // listing's first sort is worked out. A show with new episodes counts as added when its newest
     // new episode was (Recently added).
     val news = newShows
+    // What Unwatched leaves out, kept as each title was first asked while this list stays up (by its id). The
+    // list is sorted again when the new episodes change or the listing is refreshed: asked afresh then, a title
+    // started meanwhile went from under the focus. Chosen again, or opened again, it starts empty.
+    val leftOut = remember(state.place, filter) { java.util.concurrent.ConcurrentHashMap<String, Boolean>() }
     val shown = rememberShown(state.files, state.place.toString(), sorting = filterable && !filter.overview, inputs = Triple(filter, films, news), fresh = filter.unwatched) { files ->
         // As watched when it was chosen: a ✓ marked meanwhile doesn't pull a title (and the focus) away.
-        if (filter.unwatched) Library.apply(files, filter, watchedFor(context, files, films)) { NewEpisodes.addedAt(it, news) }
+        if (filter.unwatched) Library.apply(files, filter, asFirstAsked(leftOut, watchedFor(context, files, films))) { NewEpisodes.addedAt(it, news) }
         else Library.apply(files, filter) { NewEpisodes.addedAt(it, news) }
     }
     // For the handlers below, which read it when they run: they stay the same lambdas when it
@@ -713,6 +718,15 @@ private fun watchedFor(context: Context, files: List<DriveFile>, films: Boolean)
     val started = Library.startedShows(files, RecentStore(context).all(), EpisodeShows.map.value, { Watched.isWatched(context, it) }, ::matchKeyOf)
     return { f -> f.id in started }
 }
+
+/**
+ * [watched], each title answered as it was the first time it was asked ([asked]: the answers so far, by title
+ * id): Unwatched's list sorted again while it's up leaves out what it left out before and no more, so a title
+ * started meanwhile stays where the focus is. A title new to the listing is asked as it comes. Kept apart from
+ * the screen, so it's unit tested.
+ */
+internal fun asFirstAsked(asked: java.util.concurrent.ConcurrentMap<String, Boolean>, watched: (DriveFile) -> Boolean): (DriveFile) -> Boolean =
+    { f -> asked.getOrPut(f.id) { watched(f) } }
 
 /**
  * The blue of art: progress bars and *new* captions on posters and episode cards, the same in both

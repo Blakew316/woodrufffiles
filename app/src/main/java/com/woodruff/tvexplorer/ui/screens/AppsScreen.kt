@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -21,7 +22,10 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -46,6 +50,7 @@ import com.woodruff.tvexplorer.ui.motion.PivotScroll
 import com.woodruff.tvexplorer.ui.motion.TvMotion
 import com.woodruff.tvexplorer.ui.motion.focusPlatterHost
 import com.woodruff.tvexplorer.ui.motion.rememberFocusPlatter
+import com.woodruff.tvexplorer.ui.motion.tryFocus
 import com.woodruff.tvexplorer.ui.theme.Palette
 import com.woodruff.tvexplorer.util.Format
 import com.woodruff.tvexplorer.util.OpenResult
@@ -66,8 +71,33 @@ fun AppsScreen(vm: MainViewModel) {
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { generation++ }
     var menuFor by remember { mutableStateOf<AppEntry?>(null) }
     val apps by produceState<List<AppEntry>?>(null, includeSystem, generation) { value = repo.apps(includeSystem) }
+    // The app whose menu was last opened, and its place in the list: uninstalled from there, its row is gone when
+    // the list comes back, with the focus on it. The focus goes to the row that took its place ([landAt]), or to
+    // the buttons when no app is left.
+    var menuWas by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    val landing = remember { FocusRequester() }
+    val systemApps = remember { FocusRequester() }
+    var landAt by remember { mutableIntStateOf(-1) }
+    val landOn = apps?.getOrNull(landAt)?.packageName
+    LaunchedEffect(apps) {
+        val listed = apps ?: return@LaunchedEffect
+        val (name, at) = menuWas ?: return@LaunchedEffect
+        if (listed.any { it.packageName == name }) return@LaunchedEffect
+        menuWas = null
+        landAt = at.coerceAtMost(listed.lastIndex)
+        // Once the list is laid out without it.
+        withFrameNanos {}
+        withFrameNanos {}
+        if (!landing.tryFocus()) systemApps.tryFocus()
+        landAt = -1
+    }
+    fun openMenu(app: AppEntry) {
+        menuFor = app
+        menuWas = app.packageName to apps.orEmpty().indexOfFirst { it.packageName == app.packageName }
+    }
 
-    BackHandler { vm.show(vm.appsReturn) }
+    // Opened from Settings (its Storage page's Apps row): back to that page, not Settings at its first one.
+    BackHandler { if (vm.appsReturn == Screen.SETTINGS) openSettingsAt(vm, SettingsAt.STORAGE) else vm.show(vm.appsReturn) }
 
     fun report(r: OpenResult) { if (r is OpenResult.Failed) vm.say(r.message) }
 
@@ -78,12 +108,14 @@ fun AppsScreen(vm: MainViewModel) {
             color = Palette.muted, style = MaterialTheme.typography.bodySmall,
         )
         Row(Modifier.padding(vertical = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // (These two list the apps again themselves, the focus on the button: no app is looked for after.)
             ToolButton(
                 if (includeSystem) Sym.Visibility else Sym.VisibilityOff,
                 if (includeSystem) "Hide system apps" else "Show system apps",
-                { includeSystem = !includeSystem },
+                { menuWas = null; includeSystem = !includeSystem },
+                Modifier.focusRequester(systemApps),
             )
-            ToolButton(Sym.Refresh, null, { generation++ })
+            ToolButton(Sym.Refresh, null, { menuWas = null; generation++ })
         }
         // The focused app comes to rest a third of the way down, as on Apple TV; one glass highlight
         // glides from app to app, the list gliding with it on its spring.
@@ -100,10 +132,11 @@ fun AppsScreen(vm: MainViewModel) {
                     // Its words keep their colour on the glass highlight, as they did.
                     PlatterListItem(
                         platter,
-                        onClick = { menuFor = app },
+                        onClick = { openMenu(app) },
                         content = MaterialTheme.colorScheme.onSurface,
                         focusedContent = Palette.text,
-                        onLongClick = { menuFor = app },
+                        modifier = if (app.packageName == landOn) Modifier.focusRequester(landing) else Modifier,
+                        onLongClick = { openMenu(app) },
                         focusedScale = 1.01f,
                         leading = { AppIcon(repo, app.packageName) },
                         headline = { Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },

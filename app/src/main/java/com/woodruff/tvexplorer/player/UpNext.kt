@@ -62,6 +62,15 @@ object UpNext {
     const val ASK_FOR_MS = 5 * 60_000L
 
     /**
+     * Whether the player is set playing as it moves to [arrived] with Up next up for [offered] (null while
+     * it isn't up): it's the episode Up next offered, and the pause at the last one's end still holds
+     * ([playWhenReady] false). A spoken "next", and a Next key that goes by the media session, only move on,
+     * and the episode sat on its first frame until Play was pressed. Any other move stays as it was left.
+     */
+    fun playsOn(offered: String?, arrived: String?, playWhenReady: Boolean): Boolean =
+        offered != null && offered == arrived && !playWhenReady
+
+    /**
      * The season an episode is from: the number of its folder among the show's [showItems]
      * ("Season 2"), else the one in its own name ("S02E10"); null when neither says.
      */

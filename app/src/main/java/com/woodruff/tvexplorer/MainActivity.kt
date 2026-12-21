@@ -265,13 +265,24 @@ class MainActivity : ComponentActivity(), Restore.Restorable, com.woodruff.tvexp
         // (Only when this brings Woodruff on screen: a tap while it's showing starts nothing.)
         openedFor = intent?.getStringExtra(EXTRA_OPEN) != null && !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
         when (intent?.getStringExtra(EXTRA_OPEN)) {
-            "notifications" -> vm.show(Screen.NOTIFICATIONS)
-            "home" -> vm.show(Screen.HOME)
+            // These two as well: a window made again later (the TV's settings changed) still holds the intent
+            // it first opened with, and went back to that screen, the browser's folder and its way back gone.
+            "notifications" -> if (fresh) { closePages(); vm.show(Screen.NOTIFICATIONS) }
+            "home" -> if (fresh) { closePages(); vm.show(Screen.HOME) }
             Restore.OPEN -> if (fresh) {
                 (Restore.decode(intent.getStringExtra(Restore.EXTRA_ROUTE)) as? Restore.App)?.let { Restore.apply(it, vm) { drive } }
                     ?: vm.show(Screen.HOME)
             }
         }
+    }
+
+    /**
+     * Search and a title page, when one is up over the screens, close: the screen asked for (a notification's
+     * tap, the phone's Home key) is what shows, not the page still over it. Nothing when neither is up.
+     */
+    private fun closePages() {
+        com.woodruff.tvexplorer.ui.screens.SearchPages.close()
+        com.woodruff.tvexplorer.ui.screens.TitlePages.close()
     }
 
     override fun onResume() {

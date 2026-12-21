@@ -148,6 +148,8 @@ class AlertPicturesTest {
         assertEquals(ok, post(vehicle(late, now - 10 * 60_000L)).status)
         val kept = waitFor("the late vehicle, kept") { vehicles().takeIf { it.size == 2 }?.first { it.id != card.id } }
         assertEquals(now - 10 * 60_000L, kept.at)
+        // With its camera, for OK on its row in Notifications.
+        assertEquals(late, kept.camera)
         assertNull(Notices.latest.value)
     }
 

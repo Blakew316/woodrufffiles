@@ -45,6 +45,19 @@ class DoorbellRingTest {
         assertEquals("Someone’s at the door" to "Doorbell", latest())
     }
 
+    @Test fun anAlertThatCameLateKeepsItsCamera() {
+        Notices.load(app)
+        Notices.dismissLatest()
+        // Kept, not announced: OK on its row in Notifications still opens its camera, as on one that came in time.
+        val yard = camera()
+        Doorbell.ring(app, yard, "Backyard", relay = false, kind = "person", session = "v40", at = System.currentTimeMillis() - 10 * 60_000L, late = true)
+        val kept = Notices.items.value.first()
+        assertEquals("Person seen" to "Backyard", kept.title to kept.body)
+        assertEquals(yard, kept.camera)
+        assertFalse(kept.read)
+        assertNull(Notices.latest.value)
+    }
+
     @Test fun oneVisitRingsOnceHoweverItArrives() {
         Notices.load(app)
         val door = camera()

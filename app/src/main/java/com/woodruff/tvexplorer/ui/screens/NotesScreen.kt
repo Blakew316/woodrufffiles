@@ -22,9 +22,11 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -50,6 +52,7 @@ import com.woodruff.tvexplorer.ui.components.TvIcon
 import com.woodruff.tvexplorer.ui.components.TvOutlinedButton
 import com.woodruff.tvexplorer.ui.motion.Pivot
 import com.woodruff.tvexplorer.ui.motion.PivotScroll
+import com.woodruff.tvexplorer.ui.motion.tryFocus
 import com.woodruff.tvexplorer.ui.theme.Palette
 import com.woodruff.tvexplorer.util.Format
 
@@ -63,6 +66,20 @@ fun NotesScreen(vm: MainViewModel) {
     LaunchedEffect(Unit) { Notes.load(context) }
     val notes by Notes.items.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<Note?>(null) }
+    // A note deleted in its editor takes its card away from under the focus, which was left on nothing: it goes
+    // to the card that takes its place ([landAt]: where the note was), or to New note when none is left.
+    val newNote = remember { FocusRequester() }
+    val landing = remember { FocusRequester() }
+    var landAt by remember { mutableIntStateOf(-1) }
+    val landOn = notes.getOrNull(landAt.coerceAtMost(notes.lastIndex))?.id
+    LaunchedEffect(landAt) {
+        if (landAt < 0) return@LaunchedEffect
+        // Once the editor is gone and the cards are laid out without the note.
+        withFrameNanos {}
+        withFrameNanos {}
+        if (!landing.tryFocus()) newNote.tryFocus()
+        landAt = -1
+    }
     val openSidebar = com.woodruff.tvexplorer.ui.LocalOpenSidebar.current
     BackHandler { openSidebar() }
 
@@ -71,7 +88,7 @@ fun NotesScreen(vm: MainViewModel) {
             Column(Modifier.weight(1f)) {
                 Text("Notes", style = MaterialTheme.typography.headlineLarge)
             }
-            ToolButton(Sym.Add, "New note", { editing = NEW })
+            ToolButton(Sym.Add, "New note", { editing = NEW }, Modifier.focusRequester(newNote))
         }
         if (notes.isEmpty()) {
             EmptyState("No notes")
@@ -87,7 +104,7 @@ fun NotesScreen(vm: MainViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                items(notes, key = { it.id }) { n -> NoteCard(n) { editing = n } }
+                items(notes, key = { it.id }) { n -> NoteCard(n, if (n.id == landOn) Modifier.focusRequester(landing) else Modifier) { editing = n } }
             }
         }
     }
@@ -97,21 +114,29 @@ fun NotesScreen(vm: MainViewModel) {
             note = n.takeIf { it !== NEW },
             onDismiss = { editing = null },
             onSave = { title, body, pinned ->
-                Notes.save(context, n.id.ifEmpty { null }, title, body, pinned)
+                val at = notes.indexOfFirst { it.id == n.id }
+                val saved = Notes.save(context, n.id.ifEmpty { null }, title, body, pinned)
                 editing = null
+                // Saved empty, a note is deleted.
+                if (saved == null) landAt = at
             },
-            onDelete = { Notes.delete(context, n.id); editing = null },
+            onDelete = {
+                val at = notes.indexOfFirst { it.id == n.id }
+                Notes.delete(context, n.id)
+                editing = null
+                landAt = at
+            },
         )
     }
 }
 
 @Composable
-private fun NoteCard(n: Note, onClick: () -> Unit) {
+private fun NoteCard(n: Note, modifier: Modifier = Modifier, onClick: () -> Unit) {
     // CardStyle's glass and lit rim, the focus ring the card's own (as Drive's tiles).
     TvCard(
         onClick = onClick,
         shape = Shapes.card,
-        modifier = Modifier.fillMaxWidth().height(170.dp),
+        modifier = modifier.fillMaxWidth().height(170.dp),
         focusedScale = 1.04f,
         color = Palette.surface, focusedColor = Palette.surfaceHigh,
         borderWidth = 2.dp, focusedBorderColor = Palette.focusRim,

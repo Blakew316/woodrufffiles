@@ -29,10 +29,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextRange
@@ -162,7 +165,25 @@ fun ConfirmDialog(title: String, body: String, confirmLabel: String, onConfirm: 
     LaunchedEffect(Unit) { runCatching { cancel.requestFocus() } }
 }
 
-/** Single-line text entry; the on-screen keyboard opens when the field is clicked with OK, or type on the phone. */
+/**
+ * What a text box opens with selected: the name without its extension, the part people usually want to change.
+ * [cursorAtEnd]: nothing, the cursor after a start that's typed on from ("imap."; selected as a name, "imap" was
+ * typed over and its dot left behind the server's name). [selectAll]: all of it, for a value typed over whole
+ * (a key ending ".com" kept that behind the new one).
+ */
+internal fun firstSelection(initial: String, cursorAtEnd: Boolean = false, selectAll: Boolean = false): TextRange {
+    if (cursorAtEnd) return TextRange(initial.length)
+    if (selectAll) return TextRange(0, initial.length)
+    val stemEnd = initial.lastIndexOf('.').takeIf { it > 0 } ?: initial.length
+    return TextRange(0, stemEnd)
+}
+
+/**
+ * Single-line text entry; the on-screen keyboard opens when the field is clicked with OK, or type on the phone.
+ * [cursorAtEnd] and [selectAll]: what's selected as it opens ([firstSelection]).
+ * [allowBlank]: an emptied box confirms too, with no text (a search cleared by erasing its word); elsewhere an
+ * empty box confirms nothing.
+ */
 @Composable
 fun TextInputDialog(
     title: String,
@@ -172,12 +193,13 @@ fun TextInputDialog(
     onDismiss: () -> Unit,
     secret: Boolean = false,
     hint: String? = null,
+    cursorAtEnd: Boolean = false,
+    selectAll: Boolean = false,
+    allowBlank: Boolean = false,
 ) {
-    // Pre-select the name without its extension, the part people usually want to change.
-    val stemEnd = initial.lastIndexOf('.').takeIf { it > 0 } ?: initial.length
-    var value by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, stemEnd))) }
+    var value by remember { mutableStateOf(TextFieldValue(initial, firstSelection(initial, cursorAtEnd, selectAll))) }
     val field = remember { FocusRequester() }
-    val submit = { if (value.text.isNotBlank()) { onDismiss(); onConfirm(value.text.trim()) } }
+    val submit = { if (allowBlank || value.text.isNotBlank()) { onDismiss(); onConfirm(value.text.trim()) } }
     DialogFrame(title, onDismiss) {
         if (hint != null) Text(hint, color = Palette.muted, style = MaterialTheme.typography.bodySmall)
         RemoteTextField(
@@ -195,6 +217,25 @@ fun TextInputDialog(
         }
     }
     LaunchedEffect(Unit) { runCatching { field.requestFocus() } }
+}
+
+/**
+ * Where an arrow pressed on the phone's remote moves the focus from a text box; null for anything else. Compose
+ * moves the focus off a text box only for a real remote: the phone's arrow has no device of its own behind it, so
+ * it was taken for a keyboard's and moved the cursor, and the buttons under the box couldn't be reached from the
+ * phone.
+ */
+internal fun phoneArrow(event: android.view.KeyEvent): FocusDirection? {
+    if (event.action != android.view.KeyEvent.ACTION_DOWN) return null
+    // As the phone's remote makes them (TvScreen.events): a keyboard's own arrows don't come from a D-pad.
+    if (event.deviceId != android.view.KeyCharacterMap.VIRTUAL_KEYBOARD || event.source != android.view.InputDevice.SOURCE_DPAD) return null
+    return when (event.keyCode) {
+        android.view.KeyEvent.KEYCODE_DPAD_UP -> FocusDirection.Up
+        android.view.KeyEvent.KEYCODE_DPAD_DOWN -> FocusDirection.Down
+        android.view.KeyEvent.KEYCODE_DPAD_LEFT -> FocusDirection.Left
+        android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> FocusDirection.Right
+        else -> null
+    }
 }
 
 /**
@@ -217,6 +258,7 @@ fun RemoteTextField(
     val change by rememberUpdatedState(onValueChange)
     val submit by rememberUpdatedState(onSubmit)
     var focused by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
     DisposableEffect(id) {
         RemoteInput.register(id, label, secret, !singleLine, value.text)
         onDispose { RemoteInput.unregister(id) }
@@ -252,7 +294,10 @@ fun RemoteTextField(
                 .onFocusChanged {
                     focused = it.isFocused
                     if (it.isFocused) RemoteInput.bringToFront(id)
-                },
+                }
+                // The phone's arrows move the focus off the box, as the TV's remote's do; with nothing that way
+                // they move the cursor, as before.
+                .onPreviewKeyEvent { e -> phoneArrow(e.nativeKeyEvent)?.let { focusManager.moveFocus(it) } ?: false },
         )
     }
 }

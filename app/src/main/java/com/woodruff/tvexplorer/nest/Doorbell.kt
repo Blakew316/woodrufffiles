@@ -446,7 +446,8 @@ object Doorbell {
             // (Through isNews above all the same, so its visit can't ring later.)
             val title = when (kind) { "person" -> "Person seen"; "motion" -> "Motion seen"; else -> "Someone’s at the door" }
             val where = name ?: if (kind == "doorbell") "Doorbell" else SOME_CAMERA
-            Notices.post(app, NoticeSource.SYSTEM, title, where, quiet = true, popUp = false, at = alert.at)
+            // With its alert, as one that came in time: its row in Notifications opens its camera (nothing pops up for it).
+            Notices.post(app, NoticeSource.SYSTEM, title, where, quiet = true, popUp = false, alert = alert, at = alert.at)
             Log.i("Doorbell", "$kind on ${name ?: camera} came ${(clock() - alert.at) / 1000} s late: kept, not announced")
             return
         }
@@ -475,7 +476,7 @@ object Doorbell {
         if (!isNews(app, alert.camera, alert.session, VEHICLE, now)) return
         val name = Nest.label(alert.camera) ?: label.trim().ifEmpty { null }
         if (does == VehicleCard.KEPT) {
-            Notices.post(app, NoticeSource.SYSTEM, "Vehicle seen", name ?: SOME_CAMERA, quiet = true, popUp = false, at = alert.at)
+            Notices.post(app, NoticeSource.SYSTEM, "Vehicle seen", name ?: SOME_CAMERA, quiet = true, popUp = false, alert = alert, at = alert.at)
             Log.i("Doorbell", "vehicle on ${name ?: alert.camera} came ${(now - alert.at) / 1000} s late: kept, not announced")
             return
         }

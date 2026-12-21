@@ -177,7 +177,20 @@ internal fun LibraryRows(
     // Shown once both are in, a frame or two after opening, so the tiles come with their bars. The
     // place to restore and the list's position are worked out from these first rows.
     val progressRead by remember { derivedStateOf { progress.value != null } }
-    val shown = page
+    // The title with the focus in a row under Continue watching (the row's name and its id; null: none has it),
+    // and the page on show. A page worked out again that would take that title out of its row (a show's new
+    // episode just started: worked out again, the show is in Continue watching alone) waits, the page on show
+    // staying up, until the focus has moved off it: a title never goes from under the focus.
+    val focusedBelow = remember { mutableStateOf<Pair<String, String>?>(null) }
+    val onShow = remember { arrayOfNulls<OverviewPage>(1) }
+    val worked = page
+    val before = onShow[0]
+    val waits = worked != null && before != null && worked !== before &&
+        takesFocused(worked.rows, Snapshot.withoutReadObservation { focusedBelow.value })
+    // Read here only while a page waits, so the rows are composed again as the focus moves: never otherwise.
+    if (waits) focusedBelow.value
+    val shown = if (waits) before else worked
+    onShow[0] = shown
     if (shown == null || !progressRead) return
     // Continue watching as it is now (null: as the page has it), read again whenever ✓s or progress change
     // ([marks]: a ✓ marked, another TV's progress merged in, the player saving where it stopped, the phone's
@@ -361,6 +374,9 @@ internal fun LibraryRows(
                                                 }
                                                 if (continuingTile) {
                                                     if (it.isFocused) focusedTile[0] = f.id else if (focusedTile[0] == f.id) focusedTile[0] = null
+                                                } else {
+                                                    val at = title to f.id
+                                                    if (it.isFocused) focusedBelow.value = at else if (focusedBelow.value == at) focusedBelow.value = null
                                                 }
                                                 rowsBack.focused(title, it.isFocused)
                                                 onRest(f, it.isFocused)
@@ -512,6 +528,14 @@ internal fun restoreAt(rows: List<Pair<String, List<DriveFile>>>, saved: Pair<St
     val c = rows.getOrNull(r)?.second?.indexOfFirst { it.id == id } ?: -1
     return if (r >= 0 && c >= 0) r to c else null
 }
+
+/**
+ * Whether [rows], worked out again, would take the title with the focus out of its row: [focused] is the row's
+ * name and the title's id (null when the focus is on none under Continue watching), and that row or title is
+ * gone from them. They wait then, until the focus has moved off it. Pure, so it's unit tested.
+ */
+internal fun takesFocused(rows: List<Pair<String, List<DriveFile>>>, focused: Pair<String, String>?): Boolean =
+    focused != null && restoreAt(rows, focused) == null
 
 /**
  * The film kept in [folder], picked as its title page picks it ([folderFilm]); null for a collection

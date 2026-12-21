@@ -2031,7 +2031,11 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
                     // A spot being scrubbed to was chosen in the item that just ended: it would land
                     // somewhere arbitrary in this one.
                     timeBar.cancelScrub()
+                    // Next by voice (or a Next key that goes by the media session) with Up next up only moves
+                    // on: the episode it offered plays, as Play Now has it, rather than sit on its first frame.
+                    val offered = upNextKey
                     cancelUpNext()
+                    if (UpNext.playsOn(offered, mediaItem?.mediaId, p.playWhenReady)) p.play()
                     // A look at the last item's sound that hadn't happened yet is for an item no longer playing.
                     countdown.removeCallbacks(checkSound)
                     // Moved on while waiting to try again (Next pressed): try this one now, not at the
@@ -2410,7 +2414,8 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
         if (menu.shown) return menu.handleKey(event.keyCode, event.repeatCount)
         if (event.keyCode == KeyEvent.KEYCODE_MENU || event.keyCode == KeyEvent.KEYCODE_INFO) {
             // Not over the doorbell's card or Up next: OK is theirs, and the options are about the episode ending.
-            if (!doorbellCard.shown && !upNextPanel.shown) showOptions()
+            // Only a fresh press: held, the button's repeats opened the options again after it had closed a menu.
+            if (event.repeatCount == 0 && !doorbellCard.shown && !upNextPanel.shown) showOptions()
             return true
         }
         // The doorbell's card first: OK looks at the door, Back closes the card. (A card gliding out
@@ -2428,6 +2433,10 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
                 KeyEvent.KEYCODE_DPAD_RIGHT -> { upNextPanel.choose(done = true); return true }
                 KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> return true
                 KeyEvent.KEYCODE_BACK -> { stopWatching(); return true }
+                // Play and Next play the next one, as Play Now does. The controls are off under Up next, so
+                // nothing else here hears them: the phone's Play did nothing (its presses come straight to this
+                // window, never by the media session), and the remote's Next left the next one paused.
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_NEXT -> { playNext(); return true }
             }
             if (ok) { if (upNextPanel.doneChosen) stopWatching() else playNext(); return true }
         }
@@ -2445,7 +2454,9 @@ class PlayerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.Resto
             // Back while scrubbing: back to where it was. Otherwise Back puts the controls away
             // first, as on tvOS (a second Back leaves).
             if (event.keyCode == KeyEvent.KEYCODE_BACK) {
-                if (!timeBar.cancelScrub()) view.hideController()
+                // Held down, Back repeats: only its press is a step (its repeats put the controls away
+                // too, after the menu or the scrub that press had closed).
+                if (event.repeatCount == 0 && !timeBar.cancelScrub()) view.hideController()
                 return true
             }
             // OK on the scrub bar plays / pauses, as a click on the Siri Remote does (while scrubbing,

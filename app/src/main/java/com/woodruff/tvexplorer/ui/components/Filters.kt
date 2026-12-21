@@ -15,6 +15,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -68,9 +70,10 @@ fun FilterRow(modifier: Modifier = Modifier, content: @Composable RowScope.() ->
  * Netflix-style switch across the top of a tab: outlined pills, the chosen one filled; the focused
  * one turns solid. OK chooses (moving across changes nothing). Streaming (Movies / TV Shows),
  * Family Memories (Photos / Videos) and the Command Center (Cameras / Mail / …) use it.
+ * [selectedFocus]: a handle on the chosen pill, for the focus to be put on it from outside.
  */
 @Composable
-fun TopTabs(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+fun TopTabs(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier, selectedFocus: FocusRequester? = null) {
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         options.forEachIndexed { i, label ->
             val chosen = i == selected
@@ -81,6 +84,7 @@ fun TopTabs(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modif
                 color = if (chosen) Palette.text.copy(alpha = 0.16f) else androidx.compose.ui.graphics.Color.Transparent,
                 focusedColor = Palette.text,
                 content = Palette.text, focusedContent = Palette.background,
+                modifier = if (chosen && selectedFocus != null) Modifier.focusRequester(selectedFocus) else Modifier,
                 focusedScale = 1.06f,
                 borderWidth = 1.5.dp,
                 borderColor = Palette.text.copy(alpha = if (chosen) 0.85f else 0.4f),

@@ -189,6 +189,9 @@ fun CommandCenterScreen(vm: MainViewModel) {
     Box(Modifier.fillMaxSize()) {
         // The grid, also under a camera opening from it (or closing back to it) until that covers it.
         if (!isFull || glide.gridUnder) Column(Modifier.fillMaxSize().padding(start = 28.dp, end = 28.dp, top = 24.dp)) {
+            // Whether one of the tiles beside the title has the focus, read only as the cameras come up
+            // (so nothing is composed again for it): the focus stays on a tile just pressed.
+            val tilesFocused = remember { mutableStateOf(false) }
             // The title over the cameras; the controls over the notifications column, exactly as wide as
             // it (the same weights and gap as the row below).
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -205,7 +208,7 @@ fun CommandCenterScreen(vm: MainViewModel) {
                         )
                     }
                 }
-                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.weight(1f).onFocusChanged { tilesFocused.value = it.hasFocus }, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (state.step == NestStep.CONNECTED) {
                         val ctx = LocalContext.current
                         HubTile(
@@ -249,11 +252,11 @@ fun CommandCenterScreen(vm: MainViewModel) {
                     } else if (Appearance.allInOne) {
                         Row(Modifier.fillMaxSize().padding(top = 4.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                             if ((state.loading || state.offline) && cams.isEmpty()) neverListed(Modifier.weight(2.2f))
-                            else CameraGrid(cams, columns = if (cams.size <= 1) 1 else 2, Modifier.weight(2.2f), focusOn = lastFull, covered = isFull, offline = offline) { full = it; ringsSince = null }
+                            else CameraGrid(cams, columns = if (cams.size <= 1) 1 else 2, Modifier.weight(2.2f), focusOn = lastFull, covered = isFull, offline = offline, focusStays = { tilesFocused.value }) { full = it; ringsSince = null }
                             SidePanel(Modifier.weight(1f).fillMaxHeight())
                         }
                     } else {
-                        CameraGrid(cams, columns = if (cams.size <= 1) 1 else if (cams.size <= 4) 2 else 3, Modifier.padding(top = 4.dp), focusOn = lastFull, covered = isFull, offline = offline) { full = it; ringsSince = null }
+                        CameraGrid(cams, columns = if (cams.size <= 1) 1 else if (cams.size <= 4) 2 else 3, Modifier.padding(top = 4.dp), focusOn = lastFull, covered = isFull, offline = offline, focusStays = { tilesFocused.value }) { full = it; ringsSince = null }
                     }
                 }
             }
@@ -332,9 +335,10 @@ private fun SignInPanel(state: NestState, ended: Boolean) {
  * full screen is over it (still gliding in): the focus is that camera's then, and comes back here as
  * it closes. [offline]: the cameras can't be reached, so each shows its last picture with OFFLINE
  * (or "Offline" without one) and no stream is started; they go live again by themselves.
+ * [focusStays]: the focus is on one of the tiles above the cameras, and isn't taken from it.
  */
 @Composable
-private fun CameraGrid(cams: List<Camera>, columns: Int, modifier: Modifier, focusOn: Int, covered: Boolean, offline: Boolean = false, onOpen: (Int) -> Unit) {
+private fun CameraGrid(cams: List<Camera>, columns: Int, modifier: Modifier, focusOn: Int, covered: Boolean, offline: Boolean = false, focusStays: () -> Boolean = { false }, onOpen: (Int) -> Unit) {
     val focus = remember { FocusRequester() }
     val focusAt = minOf(focusOn, cams.lastIndex)
     // Plain scrolling rows, not a lazy grid: live video is an Android view, and Android views in
@@ -374,7 +378,9 @@ private fun CameraGrid(cams: List<Camera>, columns: Int, modifier: Modifier, foc
         }
     }
     // Also when a camera turned back half-way in closes: the grid stayed under it, so isn't new.
-    LaunchedEffect(cams.size, covered) { if (!covered) runCatching { focus.requestFocus() } }
+    // Not off a tile above: "All on one" builds the cameras anew, and OK there again switches back;
+    // it used to open a camera full screen instead.
+    LaunchedEffect(cams.size, covered) { if (!covered && !focusStays()) runCatching { focus.requestFocus() } }
 }
 
 /**
@@ -408,8 +414,9 @@ private fun FullCamera(cams: List<Camera>, index: Int, glide: FullScreenGlide, o
     val clock = remember { android.text.format.DateFormat.getTimeFormat(context) }
     // A picture shows, live or held while it reconnects (the scrim behind the words is only over a picture).
     var picture by remember { mutableStateOf(CameraPicture.NONE) }
-    // Offline, the words are on black in the picture's place: no scrim under the caption.
-    LaunchedEffect(offline) { if (offline) picture = CameraPicture.NONE }
+    // Offline, or a camera with no live view here: the words are on black in the picture's place, with
+    // no scrim under the caption.
+    LaunchedEffect(offline, cam.webRtc) { if (offline || !cam.webRtc) picture = CameraPicture.NONE }
     // The camera whose stream shows follows Left / Right once they've rested on one for a moment, as in the
     // doorbell's view (its name changes at once): each camera passed started a stream of its own from Google. One a
     // ring or a tile chose shows at once.
@@ -420,10 +427,13 @@ private fun FullCamera(cams: List<Camera>, index: Int, glide: FullScreenGlide, o
             .overWindow(LocalView.current)
             .focusRequester(focus)
             .onKeyEvent { e ->
-                if (e.type != KeyEventType.KeyDown || cams.size < 2) return@onKeyEvent false
+                if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
+                // With one camera Left and Right are taken here too, and do nothing: Left let through
+                // slid the side menu in over the camera.
+                val others = cams.size > 1
                 when (e.key) {
-                    Key.DirectionRight -> { flicked = true; onChange((index + 1) % cams.size); true }
-                    Key.DirectionLeft -> { flicked = true; onChange((index - 1 + cams.size) % cams.size); true }
+                    Key.DirectionRight -> { if (others) { flicked = true; onChange((index + 1) % cams.size) }; true }
+                    Key.DirectionLeft -> { if (others) { flicked = true; onChange((index - 1 + cams.size) % cams.size) }; true }
                     else -> false
                 }
             }
@@ -446,8 +456,13 @@ private fun FullCamera(cams: List<Camera>, index: Int, glide: FullScreenGlide, o
             },
         ) {
             // Offline: the doorbell's full-screen words (doorbell.md §5), and no stream until they can connect.
-            if (offline) CameraWords("Offline · reconnecting…") else {
-                LiveVideo(live, audio = glide.live, onPicture = { picture = it })
+            if (offline) CameraWords("Offline · reconnecting…")
+            // A model with no live view here: its tile's words, as in the doorbell's view, and no stream
+            // (it showed "Connecting…" and then that it couldn't be reached, as if the camera were down).
+            else if (!cam.webRtc) CameraWords("This camera model doesn’t support live view here")
+            else {
+                // (Left / Right just left such a camera: no stream for it in the moment before the next one's.)
+                if (live.webRtc) LiveVideo(live, audio = glide.live, onPicture = { picture = it })
                 // Resting on the next camera: the last one's picture isn't left under its name meanwhile.
                 if (live != cam) Box(Modifier.fillMaxSize().background(Color.Black))
             }
@@ -471,7 +486,7 @@ private fun FullCamera(cams: List<Camera>, index: Int, glide: FullScreenGlide, o
                     .graphicsLayer { alpha = glide.cover.value.coerceIn(0f, 1f); compositingStrategy = CompositingStrategy.ModulateAlpha }
                     .background(Color.Black),
             )
-            if (picture != CameraPicture.NONE && !offline) CameraScrim(Modifier.align(Alignment.TopStart))
+            if (picture != CameraPicture.NONE && !offline && cam.webRtc) CameraScrim(Modifier.align(Alignment.TopStart))
             CameraCaption(
                 eyebrow = ringsSince?.let { since -> times[cam.name]?.takeIf { it >= since } }?.let { rangAt(it, clock) },
                 title = cam.label,

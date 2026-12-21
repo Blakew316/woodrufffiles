@@ -41,6 +41,8 @@ import com.woodruff.tvexplorer.ui.motion.useAppMotion
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 /**
@@ -101,12 +103,22 @@ class ImageViewerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.
             val focus = remember { FocusRequester() }
             val context = LocalContext.current
             val needsDrive = remember(paths) { paths.any { MediaRef.parse(it).needsDriveAuth } }
-            val driveToken by produceState<String?>(null, needsDrive) { if (needsDrive) value = GoogleAuth.token(context) }
             val path = paths[index.coerceIn(0, paths.size - 1)]
+            // Asked again at each photo: a sign-in ends within the hour, and a viewer left open (a slideshow)
+            // went on sending the one it opened with, every photo after that coming up black. One still good
+            // comes straight back; with none to be had just now, the last one stays. One ask at a time: with
+            // Google out of reach each waits a good while for its answer, and a slideshow would start another
+            // behind it every five seconds, each holding a thread the rest of the app loads with.
+            val asking = remember { Mutex() }
+            val driveToken by produceState<String?>(null, needsDrive, path) {
+                if (needsDrive) asking.withLock { GoogleAuth.token(context) }?.let { value = it }
+            }
             val title = titles.getOrNull(index) ?: File(path).name
             fun go(delta: Int) { index = (index + delta + paths.size) % paths.size; rotation = 0f }
 
-            LaunchedEffect(slideshow) {
+            // Each photo has its five seconds from when it came up: one chosen with Left / Right or from the
+            // phone was replaced a moment later, on the beat of the one before it.
+            LaunchedEffect(slideshow, path) {
                 while (slideshow != 0) { delay(5000); go(1) }
             }
             // The photos either side, decoded ahead (local ones), so the next one is ready to fade in.
@@ -135,7 +147,11 @@ class ImageViewerActivity : ComponentActivity(), com.woodruff.tvexplorer.update.
                             Key.DirectionUp -> { rotation = (rotation + 90f) % 360f; true }
                             Key.DirectionDown -> { rotation = (rotation + 270f) % 360f; true }
                             Key.DirectionCenter, Key.Enter, Key.MediaPlayPause -> {
-                                slideshow = if (slideshow == 0) (1..Int.MAX_VALUE).random() else 0; true
+                                // Held down, OK repeats: only its first press starts or stops it (it flipped on and off).
+                                if (e.nativeKeyEvent.repeatCount == 0) {
+                                    slideshow = if (slideshow == 0) (1..Int.MAX_VALUE).random() else 0
+                                }
+                                true
                             }
                             else -> false
                         }

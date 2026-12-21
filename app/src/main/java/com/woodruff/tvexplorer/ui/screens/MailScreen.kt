@@ -28,6 +28,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +71,7 @@ import com.woodruff.tvexplorer.ui.motion.PivotScroll
 import com.woodruff.tvexplorer.ui.motion.TvMotion
 import com.woodruff.tvexplorer.ui.motion.focusPlatterHost
 import com.woodruff.tvexplorer.ui.motion.rememberFocusPlatter
+import com.woodruff.tvexplorer.ui.motion.tryFocus
 import com.woodruff.tvexplorer.ui.theme.Palette
 import com.woodruff.tvexplorer.ui.theme.glassPanel
 import com.woodruff.tvexplorer.util.Format
@@ -86,7 +89,16 @@ fun MailScreen(vm: MainViewModel) {
     }
 
     val openSidebar = com.woodruff.tvexplorer.ui.LocalOpenSidebar.current
-    BackHandler { if (state.open != null) mail.closeMessage() else openSidebar() }
+    val openRow = remember { FocusRequester() }
+    var paneFocused by remember { mutableStateOf(false) }
+    BackHandler {
+        if (state.open != null) {
+            // From the message itself, the focus goes back to its row first: left on the pane, it sat on
+            // "Choose a message". From the list or the accounts it stays where it is.
+            if (paneFocused) openRow.tryFocus()
+            mail.closeMessage()
+        } else openSidebar()
+    }
 
     Column(Modifier.fillMaxSize().padding(start = 32.dp, end = 32.dp, top = 28.dp)) {
         Text("Mail", style = MaterialTheme.typography.headlineLarge)
@@ -110,7 +122,15 @@ fun MailScreen(vm: MainViewModel) {
             state.error != null -> EmptyState(state.error!!)
             else -> Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
                 val list = rememberLazyListState()
-                val openRow = remember { FocusRequester() }
+                // Mail that came since the inbox was listed (it's listed again as Mail comes back on show) lands
+                // above the message the list had at its top, which it keeps there: at its top, it goes up to it.
+                val newest = state.messages.firstOrNull()?.uid
+                val top = remember { arrayOf(newest) }
+                LaunchedEffect(newest) {
+                    val came = state.messages.indexOfFirst { it.uid == top[0] }
+                    top[0] = newest
+                    if (goesUpToNewRows(came, list.firstVisibleItemIndex)) list.requestScrollToItem(0)
+                }
                 // One glass highlight gliding from message to message.
                 val platter = rememberFocusPlatter()
                 val scheme = MaterialTheme.colorScheme
@@ -154,7 +174,7 @@ fun MailScreen(vm: MainViewModel) {
                 }
                 // Left from the message goes back to its row while that's on screen. (Plain focus movement
                 // picks the row level with the middle of the pane: often another message.)
-                Reader(state.open, state.openLoading) {
+                Reader(state.open, state.openLoading, onFocus = { paneFocused = it }) {
                     list.layoutInfo.visibleItemsInfo.any { it.key == state.openUid } && runCatching { openRow.requestFocus() }.isSuccess
                 }
             }
@@ -166,12 +186,17 @@ fun MailScreen(vm: MainViewModel) {
  * Message pane. It's focusable so Up/Down scroll the message with the remote; Left goes back to
  * the list ([onLeft], or normal focus movement when that returns false). A message with an HTML
  * version is shown as mail apps show it (in a web view with scripts and links off); otherwise as text.
+ * [onFocus]: the pane took the focus, or lost it.
  */
 @Composable
-private fun Reader(body: com.woodruff.tvexplorer.mail.MailBody?, loading: Boolean, onLeft: () -> Boolean) {
+private fun Reader(body: com.woodruff.tvexplorer.mail.MailBody?, loading: Boolean, onFocus: (Boolean) -> Unit, onLeft: () -> Boolean) {
     val scroll = rememberScrollState()
+    // Each message opens at its top, a text one too (its one scroll stayed where the last was left).
+    LaunchedEffect(body) { scroll.scrollTo(0) }
     val scope = rememberCoroutineScope()
     var focused by remember { mutableStateOf(false) }
+    // (Gone with the focus on it, it has lost it.)
+    DisposableEffect(Unit) { onDispose { onFocus(false) } }
     val context = androidx.compose.ui.platform.LocalContext.current
     // Some TVs have no web view installed: those show the text version. Checked only when a message
     // has an HTML version: the check starts the web engine, which holds up the screen for a moment.
@@ -185,7 +210,7 @@ private fun Reader(body: com.woodruff.tvexplorer.mail.MailBody?, loading: Boolea
             .padding(bottom = 24.dp)
             .glassPanel(RoundedCornerShape(26.dp))
             .border(2.dp, if (focused) Palette.focusRim else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(26.dp))
-            .onFocusChanged { focused = it.isFocused }
+            .onFocusChanged { focused = it.isFocused; onFocus(it.isFocused) }
             .onKeyEvent { e ->
                 if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
                 val w = web

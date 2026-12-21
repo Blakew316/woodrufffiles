@@ -204,6 +204,21 @@ class OfflineWordsTest {
         assertNull(SettingsRequests.take())
     }
 
+    @Test fun aRowAskedForIsTakenWithItsPageOnce() {
+        // The phone screen's way back: the page it was opened from, and the row that opened it there.
+        SettingsRequests.ask(SettingsAt.DEVICES, "Connect a phone")
+        assertEquals(SettingsAt.DEVICES to "Connect a phone", SettingsRequests.takeWithRow())
+        assertNull(SettingsRequests.takeWithRow())
+        // A page asked for without a row has none, whatever was asked for before it.
+        SettingsRequests.ask(SettingsAt.STORAGE, "iCloud")
+        SettingsRequests.ask(SettingsAt.KEYS)
+        assertEquals(SettingsAt.KEYS to null, SettingsRequests.takeWithRow())
+        // A page taken without its row (Settings already on screen) leaves no row behind for a later visit.
+        SettingsRequests.ask(SettingsAt.STORAGE, "iCloud")
+        assertEquals(SettingsAt.STORAGE, SettingsRequests.take())
+        assertNull(SettingsRequests.takeWithRow())
+    }
+
     @Test fun noOfflineWordIsAlarming() {
         // None of the words the TV shows for these states uses what the copy voice bans.
         val banned = listOf("error", "failed", "invalid", "unavailable", "retry", "please", "expired")

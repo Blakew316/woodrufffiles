@@ -130,7 +130,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun back() {
         if (_browser.value.selecting) return clearSelection()
         val prev = history.removeLastOrNull()
-        if (prev != null) load(prev) else show(browserReturn)
+        // Opened from Settings (a drive or Browse by type, both on its Storage page): back to that page, not
+        // Settings at its first one.
+        if (prev != null) load(prev)
+        else if (browserReturn == Screen.SETTINGS) com.woodruff.tvexplorer.ui.screens.openSettingsAt(this, com.woodruff.tvexplorer.ui.screens.SettingsAt.STORAGE)
+        // Back pressed again before Settings is drawn still comes here: Settings stays. Going Home then left
+        // that page asked for, and Settings opened at it the next time, by surprise.
+        else if (_screen.value != Screen.SETTINGS) show(browserReturn)
     }
 
     /** Parent folder, but never above the storage root the user is in. */
@@ -162,7 +168,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun search(query: String) {
-        val root = _browser.value.folder ?: _roots.value.firstOrNull()?.dir ?: return
+        // On a page of search results there's no folder: the next search looks where that one did, not in the
+        // first storage of the list.
+        val root = _browser.value.folder ?: (_browser.value.location as? Location.Search)?.root ?: _roots.value.firstOrNull()?.dir ?: return
         if (query.isNotBlank()) open(Location.Search(root, query))
     }
 

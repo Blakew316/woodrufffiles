@@ -316,9 +316,11 @@ private data class Shown(val query: String, val found: TitleSearch.Found)
 /**
  * Search, in the main window: shows the page when [SearchPages] asks for it, over whatever's on screen, and
  * listens through Android's speech screen for it (the result arrives here, outside the page's window).
+ * [enterScreen]: called when Search has closed for something it opened in a screen (a folder, the sign-in):
+ * the focus goes into that screen if it's still on the side menu Search was opened from.
  */
 @Composable
-fun SearchHost(vm: MainViewModel, drive: DriveViewModel) {
+fun SearchHost(vm: MainViewModel, drive: DriveViewModel, enterScreen: () -> Unit = {}) {
     val context = LocalContext.current
     // Whether the TV can listen, decided once, off the main thread, before Search first opens.
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { SearchVoice.check(context) } }
@@ -338,13 +340,15 @@ fun SearchHost(vm: MainViewModel, drive: DriveViewModel) {
     // A fresh open starts afresh: nothing typed, nothing focused, nothing listening.
     key(r.id) {
         LaunchedEffect(Unit) { listening[0] = false }
-        SearchPage(r, vm, drive, listen, heard)
+        SearchPage(r, vm, drive, listen, heard, enterScreen)
     }
 }
 
 /** Search's page window, with its own layer of title pages and its title menus over it. */
 @Composable
-private fun SearchPage(r: SearchRequest, vm: MainViewModel, drive: DriveViewModel, listen: () -> Unit, heard: SharedFlow<String>) {
+private fun SearchPage(
+    r: SearchRequest, vm: MainViewModel, drive: DriveViewModel, listen: () -> Unit, heard: SharedFlow<String>, enterScreen: () -> Unit,
+) {
     val context = LocalContext.current
     // Pages opened from the results: over Search, so Back comes straight back to the result.
     val layer = remember { TitleLayer() }
@@ -372,6 +376,14 @@ private fun SearchPage(r: SearchRequest, vm: MainViewModel, drive: DriveViewMode
     val synced by com.woodruff.tvexplorer.cloud.FamilySync.updates.collectAsStateWithLifecycle()
     val recentChanged by RecentChanges.of(context).collectAsStateWithLifecycle()
     LaunchedEffect(pageClosed, synced, recentChanged) { marks.intValue++ }
+    // A title heard is for the results: a page or a menu left over them (the remote's Search button listens from
+    // there too) closes, as the page's own Back closes it. Heard, not asked for: a listen given up leaves it up.
+    LaunchedEffect(heard) {
+        heard.collect {
+            if (layer.request.value != null) { layer.close(); drive.recheckNew() }
+            menu = null
+        }
+    }
     Dialog(onDismissRequest = SearchPages::close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         // The page grows in as the system moves its window; nothing of its own animates in on top. Settings →
         // Smoothness counts its frames as "Search", the screen under it keeping its own.
@@ -399,12 +411,18 @@ private fun SearchPage(r: SearchRequest, vm: MainViewModel, drive: DriveViewMode
                             drive.openRoot(library)
                             vm.show(Screen.DRIVE)
                         }
+                        // Opened from the side menu, the focus is still on it: into the screen asked for, the
+                        // menu closing (that screen may be the one on show already, and nothing else moves it).
+                        enterScreen()
                     },
                 )
             }
+            // What a title's menu says here or on a result's page ("Open Woodruff on another TV first", a
+            // download saved): the main window's pill is under this page, unseen.
+            com.woodruff.tvexplorer.ui.DriveMessage(drive, Modifier.align(Alignment.BottomCenter))
         }
         // Over Search: a result's title page (Back returns to the result) and its title menu.
-        TitleHost(vm, drive, layer)
+        TitleHost(vm, drive, layer, enterScreen)
         TitleMenu(menu, run) { menu = null }
     }
 }
@@ -493,6 +511,8 @@ internal fun SearchScreen(
             val found = withContext(Dispatchers.Default) { TitleSearch.find(q, latestLibraries(), request.prefer) }
             val before = focusedResult[0].takeIf { resultsFocused.value }
             val next = Shown(q, found)
+            // Another query than the one on show (not the same one matched again as the listings change).
+            val typed = shown.value.query != q
             shown.value = next
             // The focused result went with the change (the phone typed on): the first result, else the keyboard.
             // The results go back to their start as the new ones are laid out (requested, not scrolled to now:
@@ -500,6 +520,10 @@ internal fun SearchScreen(
             if (before != null && shownHits(next).none { it.file.id == before }) {
                 if (shownHits(next).isNotEmpty()) { grid.requestScrollToItem(0); firstResult.focusSoon() }
                 else (lastKey[0] ?: keyA).focusSoon()
+            } else if (before == null && typed) {
+                // Typed with the focus on the keys: the new results show from their first row, the best matches.
+                // Left from results scrolled down leaves them there, and the new ones came up as far down.
+                grid.requestScrollToItem(0)
             }
         }
     }

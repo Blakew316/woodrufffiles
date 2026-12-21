@@ -95,6 +95,19 @@ class UpNextTest {
         assertEquals(5 * 60_000L, UpNext.ASK_FOR_MS)
     }
 
+    @Test fun nextByVoiceWithUpNextUpPlaysTheEpisodeItOffered() {
+        // A spoken "next" only moves on: the pause at the last one's end still held, and the episode sat on
+        // its first frame until Play was pressed.
+        assertTrue(UpNext.playsOn("drive:e2", "drive:e2", playWhenReady = false))
+        // Play at Up next: it plays already as it moves on.
+        assertFalse(UpNext.playsOn("drive:e2", "drive:e2", playWhenReady = true))
+        // Up next wasn't up (Next part-way through a paused episode): paused stays paused.
+        assertFalse(UpNext.playsOn(null, "drive:e2", playWhenReady = false))
+        // Somewhere else in the queue than the one it offered, or nowhere: as it was left.
+        assertFalse(UpNext.playsOn("drive:e2", "drive:e5", playWhenReady = false))
+        assertFalse(UpNext.playsOn("drive:e2", null, playWhenReady = false))
+    }
+
     @Test fun playNextInTheMenuCountsAsWatchedOnlyInTheCredits() {
         val hour = 3_600_000L
         // In its last 40 s or 5 %: as the TV's own Next Episode, watched.

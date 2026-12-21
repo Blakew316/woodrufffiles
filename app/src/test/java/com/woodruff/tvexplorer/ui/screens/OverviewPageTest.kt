@@ -5,6 +5,7 @@ import com.woodruff.tvexplorer.cloud.Library
 import com.woodruff.tvexplorer.cloud.MediaInfo
 import com.woodruff.tvexplorer.player.RecentItem
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -75,6 +76,24 @@ class OverviewPageTest {
         assertNull(restoreAt(rows, null))
         assertNull(restoreAt(rows, "Top rated" to "m1"))
         assertNull(restoreAt(rows, "Recently added" to "m20"))
+    }
+
+    @Test fun rowsWorkedOutAgainWaitWhileTheyWouldTakeTheFocusedTitleOutOfItsRow() {
+        val atOpen = overviewPage(films, emptyList(), emptyMap(), { Library.showMatchKey(it) }, day = 2026_300).rows
+        val added = atOpen.first { it.first == "Recently added" }.second
+        val focused = added[1]
+        // Started since: worked out again, it's in Continue watching alone.
+        val again = overviewPage(films, listOf(playing("drive:${focused.id}", focused.name)), emptyMap(), { Library.showMatchKey(it) }, day = 2026_300).rows
+        assertEquals("Continue watching" to listOf(focused), again.first())
+        assertTrue(again.first { it.first == "Recently added" }.second.none { it.id == focused.id })
+        assertTrue(takesFocused(again, "Recently added" to focused.id))
+        // The focus moved on to its neighbour, which stays, or off the rows: nothing to wait for.
+        assertFalse(takesFocused(again, "Recently added" to added[2].id))
+        assertFalse(takesFocused(again, null))
+        // Rows that still have it there take nothing.
+        assertFalse(takesFocused(atOpen, "Recently added" to focused.id))
+        // Its whole row gone: that waits too.
+        assertTrue(takesFocused(again.filter { it.first != "Recently added" }, "Recently added" to added[2].id))
     }
 
     @Test fun progressBarsForWhatsPartWayThrough() {

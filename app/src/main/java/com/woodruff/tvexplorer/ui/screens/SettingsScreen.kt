@@ -208,8 +208,11 @@ fun SettingsScreen(vm: MainViewModel) {
     var smoothness by remember { mutableStateOf(FrameStats.summary()) }
     // The pages opened from the first one, in order: the last is on screen. Opened at a page from
     // elsewhere (Streaming's Open Keys, Home's calendar row), with the pages above it under it, so
-    // Back walks up them as usual.
-    var path by remember { mutableStateOf(SettingsRequests.take()?.let(::pathTo) ?: emptyList()) }
+    // Back walks up them as usual. With the page, the row on it that takes the focus, when one was asked for
+    // (the phone screen's way back: the row that opened it). Both taken once, as Settings comes on screen.
+    val openedAt = remember { SettingsRequests.takeWithRow() }
+    val askedRow = openedAt?.second
+    var path by remember { mutableStateOf(openedAt?.first?.let(::pathTo) ?: emptyList()) }
     // Page changes so far, and the page Back just left (the row that opened it takes the focus again).
     var moves by remember { mutableIntStateOf(0) }
     var left by remember { mutableStateOf<SettingsPage?>(null) }
@@ -310,8 +313,9 @@ fun SettingsScreen(vm: MainViewModel) {
                 HealthGrant.CAMERAS -> vm.show(Screen.CAMERAS)
                 null -> Unit
             }
+            // Opened on top of this page, as Accounts opens it: Back returns to the TV's report.
             RowAction.KEYS -> if (tv != null) vm.say("Fix the keys in the phone app: Settings → Connections → Google Drive.")
-                else { left = null; path = pathTo(SettingsAt.KEYS); moves++ }
+                else open(SettingsPage.KEYS)
             RowAction.VERSION -> if (update.step == Updater.Step.READY) startUpdate(context, vm) else Updater.checkNow(context)
             RowAction.CHECK -> {
                 val id = tv?.id ?: "this"
@@ -457,9 +461,10 @@ fun SettingsScreen(vm: MainViewModel) {
                 Sym.Movie, "Match frame rate", onOff(facts.matchFrameRate),
                 about = "Shows films at their own frame rate, so slow pans don’t stutter. The screen goes black for a moment when a film starts and stops.",
             ) { FrameRateMatch.setEnabled(context, !facts.matchFrameRate); version++ },
-            // The same size the player's Subtitles menu changes (specs/player-feedback.md §3.6).
+            // The same size the player's Subtitles menu changes (specs/player-feedback.md §3.6). Its word comes
+            // with the facts, read again at each press: read from the settings file here, the row kept its old word.
             SettingItem(
-                Sym.Captions, "Subtitle size", com.woodruff.tvexplorer.player.SubtitleLook.size(context).label,
+                Sym.Captions, "Subtitle size", facts.subtitleSize.label,
                 about = "How big subtitles are in the player. Subtitles that are pictures, as on Blu-ray films, keep their own size. OK changes it.",
             ) { com.woodruff.tvexplorer.player.SubtitleLook.let { it.setSize(context, it.size(context).next()) }; version++ },
             SettingItem(
@@ -485,7 +490,7 @@ fun SettingsScreen(vm: MainViewModel) {
         )
         SettingsPage.DEVICES -> listOf(
             SettingItem(Sym.Tv, "This TV’s name", facts.tvName, about = "Shown to your other TVs and on your phone.") { dialog = SettingsDialog.TvName },
-            SettingItem(Sym.PhoneIphone, "Connect a phone", about = "Shows a QR code to scan with your phone’s camera.") { openPhoneScreen(vm, SettingsAt.DEVICES) },
+            SettingItem(Sym.PhoneIphone, "Connect a phone", about = "Shows a QR code to scan with your phone’s camera.") { openPhoneScreen(vm, SettingsAt.DEVICES, "Connect a phone") },
             opener(SettingsPage.PHONES, count(phones.size, "phone", "None yet")),
             opener(SettingsPage.TVS, if (linkedTvs.isEmpty()) "None linked" else "${linkedTvs.size} linked"),
             // What TransferService runs: started at boot (BootReceiver) and brought back by Android after a kill.
@@ -495,7 +500,7 @@ fun SettingsScreen(vm: MainViewModel) {
             ) { AutoStart.setEnabled(context, !facts.autoStart); changed() },
         )
         SettingsPage.PHONES ->
-            if (phones.isEmpty()) listOf(SettingItem(Sym.PhoneIphone, "Connect a phone", about = "Shows a QR code to scan with your phone’s camera.") { openPhoneScreen(vm, SettingsAt.PHONES) })
+            if (phones.isEmpty()) listOf(SettingItem(Sym.PhoneIphone, "Connect a phone", about = "Shows a QR code to scan with your phone’s camera.") { openPhoneScreen(vm, SettingsAt.PHONES, "Connect a phone") })
             else phones.map { p -> SettingItem(Sym.Smartphone, p.name, Format.date(p.lastSeen), about = "Last seen ${Format.date(p.lastSeen)}. OK forgets this phone.") { dialog = SettingsDialog.RemovePhone(p) } }
         SettingsPage.TVS -> buildList {
             add(SettingItem(Sym.Add, "Add another TV", about = "Enter the code the other TV shows in its Settings.") { dialog = SettingsDialog.AddTv })
@@ -679,8 +684,13 @@ fun SettingsScreen(vm: MainViewModel) {
                 val page = shown.lastOrNull() ?: SettingsPage.HOME
                 val items = rowsOf(page)
                 // The first row of a page just opened; after Back, the row that opened the page left
-                // (for a TV's report, that TV's row).
-                val focusOn = if (shown != path || moves == 0) null else items.indexOfFirst { it.reopens(left, reportFor) }.coerceAtLeast(0)
+                // (for a TV's report, that TV's row). As Settings comes on screen, the row asked for with its
+                // page, if there's one and it's there; otherwise none, and the screen's first row takes it.
+                val focusOn = when {
+                    shown != path -> null
+                    moves == 0 -> askedRow?.let { row -> items.indexOfFirst { it.title == row }.takeIf { it >= 0 } }
+                    else -> items.indexOfFirst { it.reopens(left, reportFor) }.coerceAtLeast(0)
+                }
                 // Only the page on screen opens another: until a new page takes the focus (a frame
                 // later), a quick second press still reaches the one sliding out.
                 SettingsList(
@@ -691,7 +701,7 @@ fun SettingsScreen(vm: MainViewModel) {
             }
         }
         // On the right: what the focused row is about, following the focus (OK still does the choosing).
-        AboutPanel(hovered, here, left, reportFor, rowsOf, Modifier.weight(1f).fillMaxHeight().padding(start = 56.dp))
+        AboutPanel(hovered, here, left, reportFor, rowsOf, Modifier.weight(1f).fillMaxHeight().padding(start = 56.dp), askedRow.takeIf { moves == 0 })
     }
 
     if (showCalendar) CalendarConnectDialog(onDismiss = { showCalendar = false })
@@ -707,6 +717,8 @@ fun SettingsScreen(vm: MainViewModel) {
             },
             onDismiss = { dialog = null },
             hint = "From Google Cloud → Credentials → your Web application client.",
+            // All of the saved ID selected: a new one typed on the TV replaces it whole, its ".com" too.
+            selectAll = true,
         )
         SettingsDialog.ClientSecret -> TextInputDialog(
             "Google Client secret", "", "Save",
@@ -752,7 +764,8 @@ fun SettingsScreen(vm: MainViewModel) {
         is SettingsDialog.MailHost -> TextInputDialog(
             "IMAP server", "imap.", "Add",
             onConfirm = { host -> addMail(context, vm, d.provider, d.email, d.password, host) { changed() } },
-            onDismiss = { dialog = null }, hint = "Port 993 with SSL is used.",
+            // The cursor after "imap.": the server's name is typed on from it.
+            onDismiss = { dialog = null }, hint = "Port 993 with SSL is used.", cursorAtEnd = true,
         )
         is SettingsDialog.RemoveMail -> ConfirmDialog(
             "Remove ${d.account.email}?", "Deletes this account and its saved password from the TV.", "Remove",
@@ -789,7 +802,7 @@ fun SettingsScreen(vm: MainViewModel) {
             },
             onDismiss = { dialog = null },
         )
-        SettingsDialog.ICloud -> ICloudDialog(onDismiss = { dialog = null }, onStart = { dialog = null; openPhoneScreen(vm, SettingsAt.STORAGE) })
+        SettingsDialog.ICloud -> ICloudDialog(onDismiss = { dialog = null }, onStart = { dialog = null; openPhoneScreen(vm, SettingsAt.STORAGE, "iCloud") })
         SettingsDialog.BrowseTypes -> ActionMenu(
             title = "Browse by type", subtitle = "Everything of that kind on this TV and attached drives",
             onDismiss = { dialog = null },
@@ -969,13 +982,21 @@ internal object SettingsRequests {
     private val _asked = kotlinx.coroutines.flow.MutableStateFlow<SettingsAt?>(null)
     /** The page waiting to be opened; null when none is. */
     val asked: kotlinx.coroutines.flow.StateFlow<SettingsAt?> = _asked
-    fun ask(page: SettingsAt) { _asked.value = page }
+    // The row of that page that takes the focus (its title), for a way back to the row that was pressed; null:
+    // the page's first, as usual. Set with every page asked for, so it never goes with another page.
+    @Volatile private var row: String? = null
+    fun ask(page: SettingsAt, row: String? = null) { this.row = row; _asked.value = page }
     fun take(): SettingsAt? = _asked.getAndUpdate { null }
+    /** The page waiting and the row asked for with it (null: none), taken once. */
+    fun takeWithRow(): Pair<SettingsAt, String?>? = take()?.let { it to row }
 }
 
-/** Opens Settings at [page] (Accounts, or Keys & sign-out under it), from another screen. */
-internal fun openSettingsAt(vm: MainViewModel, page: SettingsAt) {
-    SettingsRequests.ask(page)
+/**
+ * Opens Settings at [page] (Accounts, or Keys & sign-out under it), from another screen. [row]: the row there
+ * that takes the focus (its title); none, the page's first.
+ */
+internal fun openSettingsAt(vm: MainViewModel, page: SettingsAt, row: String? = null) {
+    SettingsRequests.ask(page, row)
     vm.show(Screen.SETTINGS)
 }
 
@@ -990,16 +1011,19 @@ private fun pathTo(page: SettingsAt): List<SettingsPage> = when (page) {
 
 /**
  * The phone screen (Connect your phone), opened from Settings at [from]: Back and Done there come back to that page
- * ([PhoneScreen]), not to the side menu (and Settings then at its first page).
+ * ([PhoneScreen]), not to the side menu (and Settings then at its first page). [row]: the row that opened it (its
+ * title), which takes the focus again there.
  */
-internal fun openPhoneScreen(vm: MainViewModel, from: SettingsAt) {
+internal fun openPhoneScreen(vm: MainViewModel, from: SettingsAt, row: String) {
     PhoneScreen.from = from
+    PhoneScreen.row = row
     vm.show(Screen.TRANSFER)
 }
 
-/** Where the phone screen was last opened from in Settings: where its Back and Done go. */
+/** Where the phone screen was last opened from in Settings: where its Back and Done go, and the row that opened it there. */
 internal object PhoneScreen {
     @Volatile var from: SettingsAt = SettingsAt.DEVICES
+    @Volatile var row: String? = null
 }
 
 /** The pages of Settings: the first, and the ones opened from it. */
@@ -1119,6 +1143,7 @@ private data class SettingsFacts(
     // This TV's own switches: nothing on the phone shows them, so changing one only refreshes this screen.
     val shareProgress: Boolean, val shareProblem: String?, val shareSignIn: Boolean,
     val chime: Boolean, val matchFrameRate: Boolean, val doorbell: com.woodruff.tvexplorer.nest.DoorbellAlerts,
+    val subtitleSize: com.woodruff.tvexplorer.player.SubtitleSize,
 )
 
 /** Reads [SettingsFacts]: about 20 reads, two of them calls into Android's services. */
@@ -1153,6 +1178,7 @@ private fun readFacts(context: android.content.Context): SettingsFacts {
         chime = Chime.enabled(context),
         matchFrameRate = FrameRateMatch.enabled(context),
         doorbell = Doorbell.alerts(context),
+        subtitleSize = com.woodruff.tvexplorer.player.SubtitleLook.size(context),
     )
 }
 
@@ -1233,12 +1259,13 @@ private fun SettingsList(items: List<SettingItem>, focusOn: Int?, moves: Int, on
 /**
  * On the right: what the focused row ([hovered], on its page) is about. Only this reads the focus,
  * so moving it recomposes the panel alone. Until the page's row takes the focus, the row that will:
- * after Back, the one that opened the page [left].
+ * after Back, the one that opened the page [left]; as Settings comes on screen at a page with a row
+ * asked for ([asked], its title), that row.
  */
 @Composable
 private fun AboutPanel(
     hovered: State<Pair<SettingsPage, Int>?>, here: SettingsPage, left: SettingsPage?, reportFor: String,
-    rowsOf: (SettingsPage) -> List<SettingItem>, modifier: Modifier,
+    rowsOf: (SettingsPage) -> List<SettingItem>, modifier: Modifier, asked: String? = null,
 ) {
     // The focused row, once the focus settles. A held arrow steps every 100 ms or so: while steps
     // come that close, the panel waits a little longer than the last gap, so it's rebuilt once the
@@ -1255,7 +1282,7 @@ private fun AboutPanel(
         }
     }
     val (p, i) = rested?.takeIf { it.first == here }
-        ?: (here to rowsOf(here).indexOfFirst { it.reopens(left, reportFor) }.coerceAtLeast(0))
+        ?: (here to rowsOf(here).indexOfFirst { if (asked != null) it.title == asked else it.reopens(left, reportFor) }.coerceAtLeast(0))
     // One panel at a time, each new one fading in. The fade is the layer's alpha, applied as it
     // draws: no second panel composed and no offscreen buffer, as a cross-fade had. The first panel
     // is there at once (the screen itself eases in).

@@ -154,7 +154,9 @@ internal class TvMenu(private val context: Context, private val root: FrameLayou
                 hide()
                 row?.action?.invoke()
             }
-            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> hide()
+            // Held down, these repeat too: only the press closes it (the menu button that opened the
+            // options, still held, closed them again and then opened them, over and over).
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> if (repeatCount == 0) hide()
             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> Unit // nowhere to go sideways
             else -> return false
         }

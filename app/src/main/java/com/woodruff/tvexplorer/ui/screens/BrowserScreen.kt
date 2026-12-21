@@ -140,8 +140,19 @@ fun BrowserScreen(vm: MainViewModel) {
     // tab: coming in from the sidebar also lands on the tabs while the folder loads, and the folder
     // takes the focus then.
     var chosenOnTabs by remember { mutableStateOf(false) }
-    // The grid or list takes the focus as it shows, except the once after a tab was chosen.
-    val canTakeFocus = { if (chosenOnTabs) { chosenOnTabs = false; false } else true }
+    // The grid / list and show-hidden buttons list the folder again under them: the focus stays on the button just
+    // pressed (a second OK switches back), not down on a file. Kept as the list it was pressed over, so another
+    // folder opened from the toolbar still takes the focus.
+    var keepOnTools by remember { mutableStateOf<String?>(null) }
+    // The grid or list takes the focus as it shows, except the once after a tab was chosen or one of those buttons
+    // pressed.
+    val canTakeFocus = {
+        val keep = keepOnTools == listKey
+        keepOnTools = null
+        if (chosenOnTabs) { chosenOnTabs = false; false } else !keep
+    }
+    // A pop-up opened meanwhile (New folder, Sort) cancels it: the list its choice makes takes the focus as ever.
+    LaunchedEffect(dialog) { if (dialog != null) keepOnTools = null }
 
     // Moving out to the sidebar cancels [chosenOnTabs].
     Column(Modifier.fillMaxSize().onFocusChanged { if (!it.hasFocus) chosenOnTabs = false }.padding(start = 32.dp, end = 32.dp, top = 24.dp)) {
@@ -170,7 +181,9 @@ fun BrowserScreen(vm: MainViewModel) {
         // outline is cut off.
         val toolScroll = rememberScrollState()
         Row(
-            Modifier.padding(vertical = 16.dp).then(
+            // Moving off the toolbar cancels [keepOnTools]: a list shown again later (a rename, a delete) takes the
+            // focus as ever.
+            Modifier.onFocusChanged { if (!it.hasFocus) keepOnTools = null }.padding(vertical = 16.dp).then(
                 if (photosFolder && !state.selecting) Modifier
                 else Modifier.offset(x = (-12).dp).horizontalScroll(toolScroll).padding(horizontal = 12.dp),
             ),
@@ -200,7 +213,8 @@ fun BrowserScreen(vm: MainViewModel) {
                     ToolButton(Sym.ArrowUpward, null, vm::up)
                     ToolButton(Sym.CreateNewFolder, null, { dialog = BrowserDialog.NewFolder })
                     clipboard?.let { clip ->
-                        ToolButton(Sym.ContentPaste, "Paste ${clip.files.size}", vm::paste)
+                        // Paste cancels [keepOnTools] too: the list its files show in takes the focus as ever.
+                        ToolButton(Sym.ContentPaste, "Paste ${clip.files.size}", { keepOnTools = null; vm.paste() })
                         ToolButton(Sym.Close, null, vm::clearClipboard)
                     }
                 }
@@ -208,9 +222,11 @@ fun BrowserScreen(vm: MainViewModel) {
                 // Photos / Videos sort by date with their own filters below.
                 if (!dateFilterable) ToolButton(Sym.Sort, null, { dialog = BrowserDialog.Sort })
                 ToolButton(if (settings.grid) Sym.ViewList else Sym.GridView, null, {
+                    keepOnTools = listKey
                     vm.updateSettings { it.copy(grid = !it.grid) }
                 })
                 ToolButton(if (settings.showHidden) Sym.Visibility else Sym.VisibilityOff, null, {
+                    keepOnTools = listKey
                     vm.updateSettings { it.copy(showHidden = !it.showHidden) }
                 })
             }
@@ -223,6 +239,8 @@ fun BrowserScreen(vm: MainViewModel) {
             TextInputDialog(
                 if (photosFolder && state.folder?.path?.startsWith(GooglePhotos.videoFolder.path) == true) "Search videos" else "Search photos",
                 query, "Search", onConfirm = { query = it }, onDismiss = { typing = false },
+                // Search with the box emptied clears the search: everything shows again.
+                allowBlank = true,
             )
         }
         Box(Modifier.fillMaxSize()) {
@@ -244,7 +262,7 @@ fun BrowserScreen(vm: MainViewModel) {
         }
     }
 
-    dialog?.let { BrowserDialogs(it, vm, onDismiss = { dialog = null }, show = { next -> dialog = next }) }
+    dialog?.let { BrowserDialogs(it, vm, shown, onDismiss = { dialog = null }, show = { next -> dialog = next }) }
 }
 
 /** Photos / Videos filter per folder, kept while the app runs. */

@@ -89,18 +89,24 @@ fun AddTvDialog(onDismiss: () -> Unit, onResult: (String) -> Unit, target: Linke
         TextInputDialog(
             "Code shown on ${pick.name}", "", if (busy) "Linking…" else "Link",
             onConfirm = { code ->
-                busy = true
-                scope.launch {
-                    val msg = try {
-                        val tv = TvLinks.link(context, pick.base, code, replacing = target?.id)
-                        onLinked(tv)
-                        if (target != null) "${tv.name} is linked again" else "Linked ${tv.name}"
-                    } catch (e: Exception) {
-                        e.message ?: "Couldn’t link"
+                // The box dismisses itself as Link is pressed (below, which forgets the TV chosen): chosen
+                // again first, so the box stays up reading "Linking…" until the link is made, not the list of
+                // TVs. One link at a time: a second press only keeps the box up.
+                chosen = pick
+                if (!busy) {
+                    busy = true
+                    scope.launch {
+                        val msg = try {
+                            val tv = TvLinks.link(context, pick.base, code, replacing = target?.id)
+                            onLinked(tv)
+                            if (target != null) "${tv.name} is linked again" else "Linked ${tv.name}"
+                        } catch (e: Exception) {
+                            e.message ?: "Couldn’t link"
+                        }
+                        busy = false
+                        onResult(msg)
+                        onDismiss()
                     }
-                    busy = false
-                    onResult(msg)
-                    onDismiss()
                 }
             },
             onDismiss = { chosen = null },

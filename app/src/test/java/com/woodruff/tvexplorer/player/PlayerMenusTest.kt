@@ -156,6 +156,38 @@ class PlayerMenusTest {
         assertFalse(menuShown(c, "Options"))
     }
 
+    @Test fun theMenuKeyHeldDownOpensTheOptionsOnceAndClosesThemOnce() {
+        val c = open(wav("Midnight Harbor (2024).wav"))
+        ready(c)
+        // Held a little long: the press opens them and its repeats leave them up (they used to flash).
+        hold(c, KeyEvent.KEYCODE_MENU, repeats = 5)
+        idle(600)
+        assertTrue(menuShown(c, "Options"))
+        // Held again: the press closes them and its repeats don't bring them back.
+        hold(c, KeyEvent.KEYCODE_MENU, repeats = 5)
+        idle(600)
+        assertFalse(menuShown(c, "Options"))
+    }
+
+    @Test fun backHeldDownClosesTheMenuAndLeavesTheControlsUp() {
+        val c = open(wav("Midnight Harbor (2024).wav"))
+        ready(c)
+        val view = playerView(c)
+        view.showController()
+        idle(100)
+        assertTrue(view.isControllerFullyVisible)
+        press(c, KeyEvent.KEYCODE_MENU)
+        assertTrue(menuShown(c, "Options"))
+        // One Back is one step, however long it's held: its repeats used to put the controls away too.
+        hold(c, KeyEvent.KEYCODE_BACK, repeats = 5)
+        idle(600)
+        assertFalse(menuShown(c, "Options"))
+        assertTrue("the controls stay up", view.isControllerFullyVisible)
+        // A second Back puts them away.
+        press(c, KeyEvent.KEYCODE_BACK)
+        assertFalse(view.isControllerFullyVisible)
+    }
+
     @Test fun theSubtitlesButtonSaysTheFilmIsStillOpening() {
         // A film whose first bytes take a while (its server holds its answer): it's still opening.
         val answer = java.util.concurrent.CountDownLatch(1)
@@ -222,6 +254,14 @@ class PlayerMenusTest {
     private fun press(c: ActivityController<PlayerActivity>, code: Int) {
         c.get().dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
         c.get().dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        idle(100)
+    }
+
+    /** [code] held down: its press, [repeats] repeats of it as the remote sends them, and its release. */
+    private fun hold(c: ActivityController<PlayerActivity>, code: Int, repeats: Int) {
+        val down = android.os.SystemClock.uptimeMillis()
+        for (n in 0..repeats) c.get().dispatchKeyEvent(KeyEvent(down, down + n * 50L, KeyEvent.ACTION_DOWN, code, n))
+        c.get().dispatchKeyEvent(KeyEvent(down, down + (repeats + 1) * 50L, KeyEvent.ACTION_UP, code, 0))
         idle(100)
     }
 

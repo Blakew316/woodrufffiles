@@ -101,6 +101,16 @@ fun NotificationsScreen(vm: MainViewModel) {
         // highlight glides from one to the next, the list gliding with it on its spring.
         val list = rememberLazyListState()
         val platter = rememberFocusPlatter()
+        // A notice that comes while the page is up is read, as the ones here when it opened were. It lands above
+        // the notice the list had at its top, which it keeps there: at its top, it goes up to it.
+        val newest = items.first().id
+        val top = remember { longArrayOf(newest) }
+        LaunchedEffect(newest) {
+            Notices.markAllRead(context)
+            val came = items.indexOfFirst { it.id == top[0] }
+            top[0] = newest
+            if (goesUpToNewRows(came, list.firstVisibleItemIndex)) list.requestScrollToItem(0)
+        }
         PivotScroll(list, Pivot(fraction = 0.35f), TvMotion.Glide) {
             LazyColumn(
                 Modifier.focusPlatterHost(platter, ListRowShape, Palette.surfaceHigh),
@@ -253,6 +263,14 @@ private fun sentTo(thisTv: Boolean, otherTvs: Int, phones: Int): String? {
     )
     return if (parts.isEmpty()) null else "Sent to " + parts.joinToString(" and ")
 }
+
+/**
+ * Rows that come into a keyed list above its first one are out of sight: the list keeps the row it had at its top
+ * there. Whether it goes up to them: [came] is how many did (where the row that was first is now; -1 when that row
+ * is gone), [firstVisible] the first row showing. Only a list that was at its top: one scrolled further down stays
+ * where it's being read.
+ */
+internal fun goesUpToNewRows(came: Int, firstVisible: Int): Boolean = came > 0 && firstVisible <= came
 
 /** Whether this TV has the cameras connected (their live view can open here). */
 private fun camerasHere(): Boolean = com.woodruff.tvexplorer.nest.Nest.state.value.step == com.woodruff.tvexplorer.nest.NestStep.CONNECTED

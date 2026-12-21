@@ -75,8 +75,8 @@ fun TransferScreen(vm: MainViewModel) {
     }
     LaunchedEffect(Unit) { if (!state.running) TransferService.start(context) }
     // Back where it was opened from, as Done: Settings at that page (the side menu, then Settings at its first page,
-    // was a long way back).
-    val done = remember(vm) { { openSettingsAt(vm, PhoneScreen.from) } }
+    // was a long way back), on the row that opened this.
+    val done = remember(vm) { { openSettingsAt(vm, PhoneScreen.from, PhoneScreen.row) } }
     BackHandler { done() }
     // Waiting for the home network: said only after the grace every offline state shares
     // (offline-states.md §3.0), since most wake-ups find the Wi-Fi again within a few seconds.

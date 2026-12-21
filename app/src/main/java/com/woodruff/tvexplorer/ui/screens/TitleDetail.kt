@@ -171,6 +171,9 @@ fun TitleDetail(
                     TitlePage(f, art, token, all, isShow, artHeaders, onPlay, onPlayEpisode, onPlayKey, openLabel, onOpen, onChoose, focusEpisodeId, fresh, drive, openTitle, beforePlay)
                 }
             }
+            // What the page's menus say ("Open Woodruff on another TV first", a download saved): the main
+            // window's pill is under this page, unseen.
+            if (drive != null) com.woodruff.tvexplorer.ui.DriveMessage(drive, Modifier.align(Alignment.BottomCenter))
         }
     }
 }

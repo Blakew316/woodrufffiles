@@ -84,10 +84,11 @@ object TitlePages {
  * Shows the page [layer] has been asked for, over whatever opened it: composed only while one is asked for.
  * What its buttons play starts here, the same from every screen: an episode with the rest of its season after
  * it and its real name for the player ("Backyard Science S02E05 The Volcano", see [episodePlayTitle]); "All
- * folders" and "Open" open the folder in Streaming.
+ * folders" and "Open" open the folder in Streaming ([enterScreen], Search's: the focus then goes into it if it's
+ * still on the side menu Search was opened from).
  */
 @Composable
-fun TitleHost(vm: MainViewModel, drive: DriveViewModel, layer: TitleLayer = TitlePages.main) {
+fun TitleHost(vm: MainViewModel, drive: DriveViewModel, layer: TitleLayer = TitlePages.main, enterScreen: () -> Unit = {}) {
     val request by layer.request.collectAsStateWithLifecycle()
     val r = request ?: return
     val context = LocalContext.current
@@ -109,7 +110,9 @@ fun TitleHost(vm: MainViewModel, drive: DriveViewModel, layer: TitleLayer = Titl
         onPlayEpisode = { ep, queue, fromStart -> close(); if (isShow) playEpisodes(context, f, ep, queue, fromStart) else playFilmIn(context, f, ep, fromStart) },
         onPlayKey = { key, title -> close(); context.startActivity(PlayerActivity.intent(context, listOf(key), listOf(title), key)) },
         openLabel = if (isShow) "All folders" else "Open",
-        onOpen = { close(); drive.openIn(r.place, f); vm.show(Screen.DRIVE) },
+        // The folder is what's to be seen: Search closes too when this page is over it, and so does a page left
+        // under Search (the remote's Search button pressed on it). Neither does anything when it isn't up.
+        onOpen = { close(); SearchPages.close(); TitlePages.close(); drive.openIn(r.place, f); vm.show(Screen.DRIVE); enterScreen() },
         onChoose = { layer.open(r.place, it) },
         onDismiss = close,
         focusEpisodeId = r.focusEpisodeId,
