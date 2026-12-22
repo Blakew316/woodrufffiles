@@ -105,6 +105,7 @@ import com.woodruff.tvexplorer.player.Watched
 import com.woodruff.tvexplorer.ui.MainViewModel
 import com.woodruff.tvexplorer.ui.Screen
 import com.woodruff.tvexplorer.ui.components.ActionMenu
+import com.woodruff.tvexplorer.ui.components.ConfirmDialog
 import com.woodruff.tvexplorer.ui.components.MenuAction
 import com.woodruff.tvexplorer.ui.components.ToolButton
 import com.woodruff.tvexplorer.R
@@ -165,7 +166,15 @@ fun DriveScreen(vm: MainViewModel, drive: DriveViewModel) {
     PullWhileShown()
 
     if (!state.connected) {
-        ConnectPanel(state, onReset = drive::resetSetup, onKeys = { openSettingsAt(vm, SettingsAt.KEYS) })
+        // Asked first, as Settings asks before it removes the keys: the focus comes into this page on its one button,
+        // and a single OK there removed the keys and every Google sign-in on this TV. Kept with the page: it goes
+        // when the page does (signed in from the phone meanwhile).
+        var resetting by remember { mutableStateOf(false) }
+        ConnectPanel(state, onReset = { resetting = true }, onKeys = { openSettingsAt(vm, SettingsAt.KEYS) })
+        if (resetting) ConfirmDialog(
+            "Use a different Google Cloud client?", "Signs out and deletes the saved Client ID and secret from this TV.", "Remove",
+            onConfirm = { drive.resetSetup() }, onDismiss = { resetting = false },
+        )
         return
     }
 
